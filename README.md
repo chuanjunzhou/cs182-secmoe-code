@@ -2,7 +2,7 @@
 
 Code for a CS 182 final project, Fall 2026. It adds one routed "security expert" (a 65th expert and a 65th router row) to each block of a frozen OLMoE-1B-7B-0125-Instruct, trains only the new parts with the SecPO loss, and compares the result with LoRA baselines on prompt-injection benchmarks.
 
-This repository holds code only: the Python package, the numbered scripts and the shell jobs. Datasets, model checkpoints, result files and API keys are not here. The scripts download or rebuild what they need.
+This repository holds the code (the Python package, the numbered scripts and the shell jobs) and the project report. Datasets, model checkpoints, result files and API keys are not here. The scripts download or rebuild what they need.
 
 ## Layout
 
@@ -14,6 +14,7 @@ This repository holds code only: the Python package, the numbered scripts and th
 | `scripts/analysis/` | breakdowns and case-by-case comparisons of finished runs |
 | `scripts/*.sh` | environment setup, downloads and the unattended jobs: response generation, the baselines, full SEP, full GSM8K, the layer budget |
 | `secmoe/tests/`, `secmoe/eval/tests/` | unit tests |
+| `report/report.pdf`, `report/report.tex` | the project report: a five-page main text, then a short appendix with the full result tables and every prompt. The `.tex` is one generated file that compiles on its own with `latexmk -pdf`; the script that generates it from the result files is not part of this repository |
 
 ## Setup
 
