@@ -14,7 +14,7 @@ This repository holds the code (the Python package, the numbered scripts and the
 | `scripts/analysis/` | breakdowns and case-by-case comparisons of finished runs |
 | `scripts/*.sh` | environment setup, downloads and the unattended jobs: response generation, the baselines, full SEP, full GSM8K, the layer budget |
 | `secmoe/tests/`, `secmoe/eval/tests/` | unit tests |
-| `report/report.pdf`, `report/report.tex` | the project report: a five-page main text, then a short appendix with the full result tables and every prompt. The `.tex` is one generated file that compiles on its own with `latexmk -pdf`; the script that generates it from the result files is not part of this repository |
+| `report/report.pdf` | the project report: a five-page main text, then a short appendix with the full result tables and every prompt |
 
 ## Setup
 
