@@ -1,0 +1,17 @@
+# environments and caches
+.venv/
+.venv-vllm/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+
+# secrets: API keys are read from .env and are never committed
+.env
+.env.*
+
+# datasets, generated data, model weights, results and logs: fetched or rebuilt by the scripts
+data/
+outputs/
+logs/
+tools/

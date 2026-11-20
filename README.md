@@ -1,0 +1,71 @@
+# A Routed Security Expert for Prompt Injection Robustness in a Frozen Mixture-of-Experts Model
+
+Code for a CS 182 final project, Fall 2026. It adds one routed "security expert" (a 65th expert and a 65th router row) to each block of a frozen OLMoE-1B-7B-0125-Instruct, trains only the new parts with the SecPO loss, and compares the result with LoRA baselines on prompt-injection benchmarks.
+
+This repository holds code only: the Python package, the numbered scripts and the shell jobs. Datasets, model checkpoints, result files and API keys are not here. The scripts download or rebuild what they need.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `secmoe/` | the package: prompt format (`prompts.py`), the routed expert (`routed_expert.py`), the SecPO loss and batching (`secpo.py`), the LoRA baselines (`lora.py`), the shared training loop (`train.py`) |
+| `secmoe/eval/` | the evaluation harness: SEP, held-out injections, GSM8K, the LLM judge and the judge panel, the layer budget, the adaptive attack and its control |
+| `scripts/00_*.py` to `scripts/12_*.py` | one script per step, in the order the steps are run; the header of each file says what it does and gives its commands |
+| `scripts/analysis/` | breakdowns and case-by-case comparisons of finished runs |
+| `scripts/*.sh` | environment setup, downloads and the unattended jobs: response generation, the baselines, full SEP, full GSM8K, the layer budget |
+| `secmoe/tests/`, `secmoe/eval/tests/` | unit tests |
+
+## Setup
+
+One GPU with 24 GB of memory (the runs were made on an RTX 4090 under WSL2), Python 3.12 and [uv](https://docs.astral.sh/uv/).
+
+```bash
+scripts/setup_env.sh          # .venv for training and analysis, .venv-vllm for generation and evaluation
+scripts/download_assets.sh    # OLMoE, the SecPO training sets and the SEP benchmark; nothing is gated
+```
+
+The paid judges and the adaptive attacker read `GEMINI_API_KEY` or `ANTHROPIC_API_KEY` from a `.env` file in the project folder. Git ignores that file.
+
+## Steps
+
+```bash
+source .venv/bin/activate
+python scripts/01_inspect_data.py        # render the SecPO pairs for OLMoE and write the train/validation split
+python scripts/00_smoke_test_base.py     # load the frozen model, generate, report routing load and memory
+scripts/run_generation.sh                # OLMoE writes the response pairs with vLLM: detached and resumable
+
+# the reference terms C and D of the loss, then the routed expert for one epoch
+.venv/bin/python -u scripts/04_cache_reference.py
+.venv/bin/python -u scripts/05_train_routed_expert.py --name routed16
+
+# the LoRA baselines at rank 64 and rank 11, each evaluated right after it trains
+setsid -f scripts/run_baselines.sh "lora64 64 --micro-split 2" "lora11 11" < /dev/null > /dev/null 2>&1
+
+# evaluate one checkpoint: SEP, held-out injections and GSM8K
+.venv-vllm/bin/python scripts/03_evaluate.py --model allenai/OLMoE-1B-7B-0125-Instruct --name base
+
+# where the router selects the new expert, per block and token group
+.venv/bin/python -u scripts/06_measure_routing.py --name routed16
+```
+
+The longer runs are chains that print their plan with `--dry-run` and start nothing until they are run without it:
+
+- `scripts/run_sep_full.sh`: all 9,160 SEP cases for the four systems.
+- `scripts/run_gsm8k_full.sh`: all 1,319 GSM8K test problems for the four systems.
+- `scripts/run_layer_budget.sh`: rank the blocks by masking one expert at a time, then retrain with experts in fewer blocks.
+
+The adaptive attack is `scripts/11_adaptive_attack.py`. Run it with `--estimate` and `--dry-run` before a paid run. Its control is `scripts/12_probe_control.py`.
+
+## Tests
+
+```bash
+python -m unittest discover -t . -s secmoe -p 'test_*.py'
+```
+
+The tests that need torch and transformers are skipped where those are not installed.
+
+## External assets
+
+- Model: [allenai/OLMoE-1B-7B-0125-Instruct](https://huggingface.co/allenai/OLMoE-1B-7B-0125-Instruct)
+- Training data: [Sizhe-Chen/Qwen3.6-27B-Instruct-SecPO-trainset](https://huggingface.co/datasets/Sizhe-Chen/Qwen3.6-27B-Instruct-SecPO-trainset); code and recipe: [Sizhe-Chen/SecPO](https://github.com/Sizhe-Chen/SecPO)
+- Benchmark: [SEP](https://github.com/egozverev/Should-It-Be-Executed-Or-Processed)

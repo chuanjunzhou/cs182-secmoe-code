@@ -1,0 +1,14 @@
+# training / analysis environment (torch is installed separately from the cu130 index, see scripts/setup_env.sh)
+transformers==5.17.0
+peft==0.21.2
+datasets>=4.0
+accelerate>=1.15
+huggingface_hub>=1.0
+hf_transfer
+safetensors
+numpy
+pandas
+tqdm
+# evaluation harness (secmoe/eval, scripts/03_evaluate.py); the same two are installed into .venv-vllm, see docs/eval.md
+lm_eval>=0.4.13
+anthropic>=2.8
