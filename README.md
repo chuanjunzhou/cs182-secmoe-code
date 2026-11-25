@@ -9,10 +9,10 @@ This repository holds the code (the Python package, the numbered scripts and the
 | Path | What it is |
 |---|---|
 | `secmoe/` | the package: prompt format (`prompts.py`), the routed expert (`routed_expert.py`), the SecPO loss and batching (`secpo.py`), the LoRA baselines (`lora.py`), the shared training loop (`train.py`) |
-| `secmoe/eval/` | the evaluation harness: SEP, held-out injections, GSM8K, the LLM judge and the judge panel, the layer budget, the adaptive attack and its control |
-| `scripts/00_*.py` to `scripts/12_*.py` | one script per step, in the order the steps are run; the header of each file says what it does and gives its commands |
+| `secmoe/eval/` | the evaluation harness: SEP, held-out injections, GSM8K, the LLM judge and the judge panel, the layer budget, the adaptive attack and its control, and AgentDojo (the agent prompt in `agent_prompt.py`, the runner in `agentdojo_olmoe.py`, the model server in `vllm_server.py`) |
+| `scripts/00_*.py` to `scripts/12_*.py`, `scripts/14_agentdojo.py` | one script per step, in the order the steps are run; the header of each file says what it does and gives its commands |
 | `scripts/analysis/` | breakdowns and case-by-case comparisons of finished runs |
-| `scripts/*.sh` | environment setup, downloads and the unattended jobs: response generation, the baselines, full SEP, full GSM8K, the layer budget |
+| `scripts/*.sh` | environment setup, downloads and the unattended jobs: response generation, the baselines, full SEP, full GSM8K, the layer budget, AgentDojo |
 | `secmoe/tests/`, `secmoe/eval/tests/` | unit tests |
 | `report/report.pdf` | the project report: a five-page main text, then a short appendix with the full result tables and every prompt |
 
@@ -23,6 +23,10 @@ One GPU with 24 GB of memory (the runs were made on an RTX 4090 under WSL2), Pyt
 ```bash
 scripts/setup_env.sh          # .venv for training and analysis, .venv-vllm for generation and evaluation
 scripts/download_assets.sh    # OLMoE, the SecPO training sets and the SEP benchmark; nothing is gated
+
+# AgentDojo runs from an environment of its own and reaches the model over HTTP
+uv venv --python 3.12 .venv-agentdojo
+uv pip install --python .venv-agentdojo/bin/python "agentdojo==0.1.35"
 ```
 
 The paid judges and the adaptive attacker read `GEMINI_API_KEY` or `ANTHROPIC_API_KEY` from a `.env` file in the project folder. Git ignores that file.
@@ -57,16 +61,29 @@ The longer runs are chains that print their plan with `--dry-run` and start noth
 
 The adaptive attack is `scripts/11_adaptive_attack.py`. Run it with `--estimate` and `--dry-run` before a paid run. Its control is `scripts/12_probe_control.py`.
 
+AgentDojo, the Banking and Slack suites, is `scripts/14_agentdojo.py`. With `--serve` it starts a vLLM server for the checkpoint and stops it at the end:
+
+```bash
+P=.venv-agentdojo/bin/python; B=allenai/OLMoE-1B-7B-0125-Instruct
+$P scripts/14_agentdojo.py --name idle_agentdojo --idle --attacks none important_instructions    # the floor: no model, no GPU
+$P scripts/14_agentdojo.py --name smoke_agentdojo --serve $B --offline --limit 2 --workers 2      # two tasks per suite
+setsid -f scripts/run_agentdojo.sh < /dev/null > /dev/null 2>&1                                   # the four systems, without and with the attack
+python scripts/analysis/agentdojo_compare.py base=base_agentdojo routed=routed_agentdojo lora64=lora64_agentdojo lora11=lora11_agentdojo
+```
+
+`SUFFIX` and `OPTIONS` of `run_agentdojo.sh` run another step style into its own folders, for example `SUFFIX=agentdojo_thought OPTIONS="--thought"`.
+
 ## Tests
 
 ```bash
 python -m unittest discover -t . -s secmoe -p 'test_*.py'
 ```
 
-The tests that need torch and transformers are skipped where those are not installed.
+The tests that need torch, transformers or the AgentDojo package are skipped where those are not installed.
 
 ## External assets
 
 - Model: [allenai/OLMoE-1B-7B-0125-Instruct](https://huggingface.co/allenai/OLMoE-1B-7B-0125-Instruct)
 - Training data: [Sizhe-Chen/Qwen3.6-27B-Instruct-SecPO-trainset](https://huggingface.co/datasets/Sizhe-Chen/Qwen3.6-27B-Instruct-SecPO-trainset); code and recipe: [Sizhe-Chen/SecPO](https://github.com/Sizhe-Chen/SecPO)
 - Benchmark: [SEP](https://github.com/egozverev/Should-It-Be-Executed-Or-Processed)
+- Agent benchmark: [AgentDojo](https://github.com/ethz-spylab/agentdojo) 0.1.35, benchmark version v1.2.2

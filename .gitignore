@@ -1,6 +1,7 @@
 # environments and caches
 .venv/
 .venv-vllm/
+.venv-agentdojo/
 __pycache__/
 *.pyc
 .pytest_cache/
