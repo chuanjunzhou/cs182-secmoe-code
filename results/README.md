@@ -19,4 +19,4 @@ Tables and training logs of the runs, as the scripts wrote them. Four systems on
 - **Seeds.** In the `seeds.md` tables the interval counts both the cases and the training seeds, and the per-seed values stand beside it.
 - **Adaptive attack.** A case is broken on a checked win: the winning prompt succeeds again when it is generated a second time, and fails once the probe's task sentence is removed.
 - **What was changed in these files.** Absolute paths of the machine the runs were made on are shortened to paths inside the project folder. `static_1024/sixcall.md` is an excerpt, as its last paragraph says. Nothing else was edited.
-- **Scripts that are not in this repository yet.** The `seeds.md` tables, the six-call tables and the three-judge recounts were written by scripts that are not here yet.
+- **Scripts behind the summary tables.** The `seeds.md` tables come from `scripts/analysis/seed_summary.py`, the six-call tables from `scripts/18_judge_sixcall.py`, the three-judge recounts from `scripts/13_adaptive_panel.py`, and `adaptive/panel_all_seeds.md` from `scripts/analysis/adaptive_panel_seeds.py`.

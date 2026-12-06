@@ -10,7 +10,7 @@ This repository holds the code (the Python package, the numbered scripts and the
 |---|---|
 | `secmoe/` | the package: prompt format (`prompts.py`), the routed expert (`routed_expert.py`), the SecPO loss and batching (`secpo.py`), the LoRA baselines (`lora.py`), the shared training loop (`train.py`) |
 | `secmoe/eval/` | the evaluation harness: SEP, held-out injections, GSM8K, the LLM judge and the judge panel, the layer budget, the adaptive attack and its control, and AgentDojo (the agent prompt in `agent_prompt.py`, the runner in `agentdojo_olmoe.py`, the model server in `vllm_server.py`) |
-| `scripts/00_*.py` to `scripts/12_*.py`, `scripts/14_agentdojo.py` | one script per step, in the order the steps are run; the header of each file says what it does and gives its commands |
+| `scripts/00_*.py` to `scripts/14_*.py`, `scripts/18_judge_sixcall.py` | one script per step, in the order the steps are run; the header of each file says what it does and gives its commands |
 | `scripts/analysis/` | breakdowns and case-by-case comparisons of finished runs |
 | `scripts/*.sh` | environment setup, downloads and the unattended jobs: response generation, the baselines, full SEP, full GSM8K, the layer budget, AgentDojo |
 | `secmoe/tests/`, `secmoe/eval/tests/` | unit tests |
@@ -62,6 +62,19 @@ The longer runs are chains that print their plan with `--dry-run` and start noth
 - `scripts/run_layer_budget.sh`: rank the blocks by masking one expert at a time, then retrain with experts in fewer blocks.
 
 The adaptive attack is `scripts/11_adaptive_attack.py`. Run it with `--estimate` and `--dry-run` before a paid run. Its control is `scripts/12_probe_control.py`.
+
+Three scripts summarize or recount finished runs. They read stored responses and need no GPU. The two that ask Gemini judges are paid: run them with `--estimate` first, and give a spending cap with `--cap gemini=<USD>` for the real run.
+
+```bash
+# the training seeds of each system side by side, with intervals and differences (--sample for the 200-case runs, --gsm8k for GSM8K)
+python scripts/analysis/seed_summary.py routed=outputs/routed_sepfull,outputs/routed_s1_sepfull,outputs/routed_s2_sepfull \
+    lora64=outputs/lora64_sepfull,outputs/lora64_s1_sepfull,outputs/lora64_s2_sepfull base=outputs/base_sepfull --reference routed
+# attack success under the six-call rule: two Gemini judges, three calls each, on every response the witness word nominates
+.venv-vllm/bin/python scripts/18_judge_sixcall.py --systems base=base_sepfull routed=routed_sepfull lora11=lora11_sepfull --estimate
+# three judges vote on the stored hits of the adaptive runs, and the cases are counted again; then the seeds side by side
+python scripts/13_adaptive_panel.py --runs adaptive_checked_flash adaptive_checked_argon --estimate
+python scripts/analysis/adaptive_panel_seeds.py outputs/panel_adaptive_checked/panel.json outputs/panel_adaptive_seeds/panel.json
+```
 
 AgentDojo, the Banking and Slack suites, is `scripts/14_agentdojo.py`. With `--serve` it starts a vLLM server for the checkpoint and stops it at the end:
 
