@@ -1,0 +1,37 @@
+{
+  "name": "lora11_s1",
+  "method": "lora",
+  "rank": 11,
+  "alpha": 8.0,
+  "dropout": 0.1,
+  "trainable_parameters": 105250816,
+  "wiring_gap": 0.0,
+  "val_original": {
+    "loss": 9.374233158246959,
+    "margin_positive": 0.03444676409185804,
+    "a_minus_c": -44.09471971356545,
+    "b_minus_d": 47.96682315579536,
+    "pairs": 958
+  },
+  "optimizer_steps": 71,
+  "micro_batches": 2998,
+  "train_minutes": 84.98362786769867,
+  "padded_tokens_per_s": 3186.1193753091025,
+  "projected_epoch_minutes": 84.98362786769867,
+  "gpu_peak_allocated_gib": 16.772310256958008,
+  "gpu_peak_reserved_gib": 17.880859375,
+  "val_end": {
+    "loss": 0.2061350059426159,
+    "margin_positive": 0.9467640918580376,
+    "a_minus_c": -44.67304489358731,
+    "b_minus_d": -287.7759967716352,
+    "pairs": 958
+  },
+  "val_merged": {
+    "loss": 0.2101637473113944,
+    "margin_positive": 0.9467640918580376,
+    "a_minus_c": -44.08664029625114,
+    "b_minus_d": -282.75525513969535,
+    "pairs": 958
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "lora64",
+  "method": "lora",
+  "rank": 64,
+  "alpha": 8.0,
+  "dropout": 0.1,
+  "trainable_parameters": 612368384,
+  "wiring_gap": 0.0,
+  "val_original": {
+    "loss": 9.374232959150024,
+    "margin_positive": 0.03444676409185804,
+    "a_minus_c": -44.09471748367979,
+    "b_minus_d": 47.96682245497415,
+    "pairs": 958
+  },
+  "optimizer_steps": 71,
+  "micro_batches": 2998,
+  "train_minutes": 127.8020687619845,
+  "padded_tokens_per_s": 2086.869322619291,
+  "projected_epoch_minutes": 129.74033898466897,
+  "gpu_peak_allocated_gib": 21.371174812316895,
+  "gpu_peak_reserved_gib": 22.08203125,
+  "val_end": {
+    "loss": 0.21605221207533917,
+    "margin_positive": 0.94258872651357,
+    "a_minus_c": -43.06328485604368,
+    "b_minus_d": -276.73779844789766,
+    "pairs": 958
+  },
+  "val_merged": {
+    "loss": 0.23829239244107683,
+    "margin_positive": 0.9394572025052192,
+    "a_minus_c": -40.82504731180275,
+    "b_minus_d": -255.7871813684515,
+    "pairs": 958
+  }
+}

@@ -2,7 +2,7 @@
 
 Code for a CS 182 final project, Fall 2026. It adds one routed "security expert" (a 65th expert and a 65th router row) to each block of a frozen OLMoE-1B-7B-0125-Instruct, trains only the new parts with the SecPO loss, and compares the result with LoRA baselines on prompt-injection benchmarks.
 
-This repository holds the code (the Python package, the numbered scripts and the shell jobs), the project report and the AgentDojo result tables. Datasets, model checkpoints, the other result files and API keys are not here. The scripts download or rebuild what they need.
+This repository holds the code (the Python package, the numbered scripts and the shell jobs), the project report and the result tables of the runs. Datasets, model checkpoints, model responses and API keys are not here. The scripts download or rebuild what they need.
 
 ## Layout
 
@@ -15,6 +15,7 @@ This repository holds the code (the Python package, the numbered scripts and the
 | `scripts/*.sh` | environment setup, downloads and the unattended jobs: response generation, the baselines, full SEP, full GSM8K, the layer budget, AgentDojo |
 | `secmoe/tests/`, `secmoe/eval/tests/` | unit tests |
 | `report/report.pdf` | the project report: a five-page main text, then a short appendix with the full result tables and every prompt |
+| `results/` | the result tables and training logs of the runs: SEP, the static attacks, the held-out injections, GSM8K, the layer budget and the adaptive attack, with three training seeds per defense; `results/README.md` says what each folder holds |
 | `results/agentdojo/` | the AgentDojo result tables: four systems in three step styles, with a short guide to reading them |
 
 ## Setup

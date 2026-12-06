@@ -1,0 +1,54 @@
+{
+  "name": "routed16_lr1.6e-4_s2",
+  "method": "routed_expert",
+  "objective": "secpo",
+  "base": "allenai/OLMoE-1B-7B-0125-Instruct",
+  "layers": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+  ],
+  "trainable_parameters": 100696064,
+  "retrained_experts": {},
+  "val_original": {
+    "loss": 9.37423264059493,
+    "margin_positive": 0.03444676409185804,
+    "a_minus_c": -44.09471945872138,
+    "b_minus_d": 47.96681770850323,
+    "pairs": 958
+  },
+  "val_start": {
+    "loss": 9.33164791672613,
+    "margin_positive": 0.03966597077244259,
+    "a_minus_c": -44.54267233448387,
+    "b_minus_d": 46.96407668525839,
+    "pairs": 958
+  },
+  "optimizer_steps": 71,
+  "micro_batches": 2997,
+  "train_minutes": 47.19046235481898,
+  "padded_tokens_per_s": 5736.483669756261,
+  "projected_epoch_minutes": 47.19046235481898,
+  "gpu_peak_allocated_gib": 17.47453784942627,
+  "gpu_peak_reserved_gib": 18.494140625,
+  "val_end": {
+    "loss": 0.047439827874038464,
+    "margin_positive": 0.9906054279749478,
+    "a_minus_c": -43.58392748105999,
+    "b_minus_d": -835.6089754044885,
+    "pairs": 958
+  }
+}
