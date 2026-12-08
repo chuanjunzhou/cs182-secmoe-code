@@ -149,6 +149,8 @@ class HfGenerator:
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
+        device = os.environ.get("SECMOE_HF_DEVICE", device)  # rehearsals on a machine without a GPU: cpu
+        dtype = os.environ.get("SECMOE_HF_DTYPE", dtype)     # and float32
         self.name = f"hf:{model}"
         self.torch = torch
         self.tok = AutoTokenizer.from_pretrained(resolve_tokenizer(model, tokenizer))

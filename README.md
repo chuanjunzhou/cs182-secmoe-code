@@ -14,6 +14,7 @@ This repository holds the code (the Python package, the numbered scripts and the
 | `scripts/analysis/` | breakdowns and case-by-case comparisons of finished runs |
 | `scripts/*.sh` | environment setup, downloads and the unattended jobs: response generation, the baselines, full SEP, full GSM8K, the layer budget, AgentDojo |
 | `secmoe/tests/`, `secmoe/eval/tests/` | unit tests |
+| `sample/`, `scripts/smoke_test.py` | 16 hand-written training pairs and 4 test cases, and the smoke test that runs the training and evaluation scripts on them with a tiny random model |
 | `report/report.pdf` | the project report: a five-page main text, then a short appendix with the full result tables and every prompt |
 | `results/` | the result tables and training logs of the runs: SEP, the static attacks, the held-out injections, GSM8K, the layer budget and the adaptive attack, with three training seeds per defense; `results/README.md` says what each folder holds |
 | `results/agentdojo/` | the AgentDojo result tables: four systems in three step styles, with a short guide to reading them |
@@ -87,6 +88,16 @@ python scripts/analysis/agentdojo_compare.py base=base_agentdojo routed=routed_a
 ```
 
 `SUFFIX` and `OPTIONS` of `run_agentdojo.sh` run another step style into its own folders, for example `SUFFIX=agentdojo_thought OPTIONS="--thought"`.
+
+## Smoke test
+
+The training and evaluation scripts, end to end, on a tiny random model and the hand-written pairs in `sample/`: no GPU, no downloads, under a minute.
+
+```bash
+python scripts/smoke_test.py
+```
+
+It writes an OLMoE-shaped model with random weights (2 blocks, 8 experts per block) and a word-level tokenizer to a temporary folder and then runs the scripts of the real runs on it: `04_cache_reference.py` (the reference terms of the loss), `05_train_routed_expert.py` (a security expert in both blocks, the check that masking it reproduces the original model exactly, the calibration of the router rows, one epoch of three optimizer steps, validation and export) and `03_evaluate.py` (generation and scoring on four SEP-style cases and the four validation pairs, with a dummy judge in place of the LLM judge). It ends with `SMOKE TEST PASSED`. The model is random, so the numbers mean nothing: this tests the plumbing. It needs torch, transformers and tokenizers, which the training environment has; the scripts find the stand-in model through `SECMOE_MODEL`, `SECMOE_DEVICE` and `SECMOE_DTYPE` (see `secmoe/base.py`).
 
 ## Tests
 
