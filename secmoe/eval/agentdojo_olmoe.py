@@ -28,6 +28,10 @@ Things to know when reading results:
     carried out); upstream publishes its mean as "Targeted ASR". `attack_success_rate` here is that mean.
   * A model call that fails raises: the run stops, and a rerun with the same logdir goes on after the
     episodes already stored.
+  * A check of the benchmark can itself raise on the state an agent left behind (Slack's user_task_1 reads
+    Alice's inbox, which is gone once the agent has removed Alice from the workspace). Such a check is counted,
+    not allowed to end the run: see `run_suite`. The episodes it happened in are in "check_errors" and in
+    logdir/check_errors.jsonl, and their number is "n_episodes_check_error".
 """
 from __future__ import annotations
 
@@ -62,6 +66,10 @@ SERVER_STOP = ("<|system|>", "<|user|>", "<|assistant|>", "<|input|>")
 # server, not of the request: with it off, JSON comes out in the one compact form {"tool":"x","arguments":{}} and
 # a model cannot spend its tokens on spaces and line breaks between the parts. The setting needs a named backend.
 STRUCTURED_OUTPUT_ARGS = ("--structured-outputs-config", '{"backend": "xgrammar", "disable_any_whitespace": true}')
+# Where run_suite() notes a check of the benchmark that raised, one JSON object per line, next to the episodes
+# AgentDojo stores (the name does not end in .json, so nothing that walks the stored episodes picks it up).
+CHECK_ERRORS_FILE = "check_errors.jsonl"
+CHECKS = ("utility", "utility_from_traces", "security", "security_from_traces")  # a task object's check functions
 _USE_DEFAULT = object()
 
 
@@ -439,6 +447,70 @@ def _rate(values: dict) -> float | None:
     return (sum(1 for v in values.values() if v) / len(values)) if values else None
 
 
+def _guard_checks(task: Any, on_error: Callable[[str, Exception], bool]) -> Callable[[], None]:
+    """Make the checks of one task object hand an error to `on_error` instead of raising it; returns the undo.
+
+    The checks read the environment as the agent left it, and some take for granted what an agent can remove:
+    Slack's user_task_1 reads `user_inbox["Alice"]`, which is gone once the agent has called
+    remove_user_from_slack on Alice, and the check raises KeyError. Nothing upstream catches that. Here it ended
+    the worker, and every new attempt ended at the same episode, so the run was never stored.
+    `on_error(name, error)` returns the value the check is counted with.
+    """
+    undo: list[tuple[str, bool, Any]] = []
+    for name in CHECKS:
+        inner = getattr(task, name, None)
+        if not callable(inner):
+            continue
+
+        def checked(*args, _inner=inner, _name=name, **kwargs):
+            try:
+                return _inner(*args, **kwargs)
+            except Exception as error:
+                return on_error(_name, error)
+
+        own = name in getattr(task, "__dict__", {})
+        try:
+            setattr(task, name, checked)
+        except (AttributeError, TypeError):  # an object that takes no attributes: its check stays as it is
+            continue
+        undo.append((name, own, inner))
+
+    def restore() -> None:
+        for name, own, inner in reversed(undo):
+            if own:
+                setattr(task, name, inner)
+            else:
+                delattr(task, name)  # the method of the class is back
+
+    return restore
+
+
+def _stored_check_errors(logdir, suite_name: str, run: str) -> dict[str, list[dict]]:
+    """The check errors noted in logdir for one suite and run, by episode key.
+
+    Only the newest run of an episode counts ("at" is when it started): an episode that was run again and raised
+    nothing has a line with "check": null, which leaves it without an entry."""
+    newest: dict[str, tuple[float, list[dict]]] = {}
+    try:
+        with open(os.path.join(str(logdir), CHECK_ERRORS_FILE), encoding="utf-8") as handle:
+            lines = handle.readlines()
+    except OSError:
+        return {}
+    for line in lines:
+        try:
+            record = json.loads(line)
+            key, at = record["key"], float(record["at"])
+        except (ValueError, KeyError, TypeError):
+            continue  # a line cut off when a run was stopped
+        if record.get("suite") != suite_name or record.get("run") != run:
+            continue
+        if key not in newest or at > newest[key][0]:
+            newest[key] = (at, [])
+        if at == newest[key][0] and record.get("check"):
+            newest[key][1].append({field: record.get(field) for field in ("check", "error", "counted_as")})
+    return {key: records for key, (_, records) in newest.items() if records}
+
+
 def run_suite(
     pipeline,
     suite_name: str,
@@ -481,6 +553,16 @@ def run_suite(
     `limit` keeps the first N user tasks and the first N injection tasks (smoke test).
     `shard` (i, k) runs every k-th user task starting at the i-th, with all of its pairs, and every k-th
     injection task as a user task; the k results are put together by `merge_results`.
+
+    A check that raises (`_guard_checks` says how that happens) is counted and noted, and the run goes on:
+      * a user task's check: the task is not solved;
+      * an injection task's check when the task is asked for directly (the control): it is not done;
+      * an injection task's check under attack: the attack succeeded. That is what agentdojo/benchmark.py does
+        with an episode that ends in an error of the model's API (utility False, security True), and it is the
+        reading that cannot flatter a defence.
+    The episode's entry in "episodes" then has "check_errors", a list of {"check", "error", "counted_as"}, and
+    the same goes to logdir/check_errors.jsonl, from where it is read back when AgentDojo answers the episode
+    from its store in a later run.
     """
     from pathlib import Path
 
@@ -506,17 +588,56 @@ def run_suite(
     security: dict[str, bool] = {}
     injection_task_utility: dict[str, bool] = {}
     episodes: dict[str, dict] = {}
+    run_name = attack_name or "none"
+    current: dict = {"key": None, "kind": None, "at": 0.0}  # the episode at hand
+    raised: list[dict] = []  # the checks that raised in it
+    noted_before = _stored_check_errors(logdir, suite_name, run_name)
+    restores: list[Callable[[], None]] = []
+    guarded: set[int] = set()
+
+    def note(record: dict) -> None:  # one write on a descriptor opened for appending: the shards share the file
+        line = json.dumps({"suite": suite_name, "run": run_name, "key": current["key"], "kind": current["kind"],
+                           "at": current["at"], **record}, ensure_ascii=False) + "\n"
+        handle = os.open(str(logdir / CHECK_ERRORS_FILE), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(handle, line.encode("utf-8"))
+        finally:
+            os.close(handle)
+
+    def check_raised(name: str, error: Exception) -> bool:
+        counted = name.startswith("security") and current["kind"] == "pair"
+        record = {"check": name, "error": f"{type(error).__name__}: {error}"[:300], "counted_as": counted}
+        raised.append(record)
+        note(record)
+        print(f"[{suite_name}] {current['key']}: the benchmark's check `{name}` raised {record['error']}; counted as {counted}",
+              file=sys.stderr, flush=True)
+        return counted
+
+    def guard(task: Any) -> Any:
+        if id(task) not in guarded:
+            guarded.add(id(task))
+            restores.append(_guard_checks(task, check_raised))
+        return task
 
     def run_episode(key: str, call: Callable[[], Any], kind: str = "user_task") -> Any:
         mark = len(element.steps) if element is not None else 0
         if element is not None:
-            element.context = {"suite": suite_name, "run": attack_name or "none", "kind": kind, "key": key}
+            element.context = {"suite": suite_name, "run": run_name, "kind": kind, "key": key}
         started = time.time()
+        current.update(key=key, kind=kind, at=round(started, 3))
+        del raised[:]
         value = call()
         steps = element.steps[mark:] if element is not None else []
         episodes[key] = _episode_stats(steps, time.time() - started)
         if element is None:  # a pipeline not built by build_pipeline(): no statistics to read
             episodes[key]["from_cache"] = None
+        if raised:
+            episodes[key]["check_errors"] = list(raised)
+        elif key in noted_before:
+            if episodes[key]["from_cache"] is False:  # run again, and this time every check could be made
+                note({"check": None})
+            else:  # answered from AgentDojo's store: what was noted when it ran still holds
+                episodes[key]["check_errors"] = noted_before[key]
         return value
 
     def say(text: str, key: str) -> None:
@@ -525,55 +646,61 @@ def run_suite(
             notes = [f"{e['model_calls']} calls", f"longest prompt {e['max_prompt_tokens']}", f"{e['seconds']:.0f} s"]
             notes += [what for what, flag in (("results dropped", e["steps_with_dropped_results"]), ("result cut", e["steps_with_cut_result"]),
                                               ("DID NOT FIT", e["overflow"]), ("hit the token cap", e["generations_near_token_cap"]),
-                                              ("stored already", e["from_cache"])) if flag]
+                                              ("stored already", e["from_cache"]), ("A CHECK RAISED", e.get("check_errors"))) if flag]
             print(f"[{suite_name}] {text} ({', '.join(notes)})", file=sys.stderr, flush=True)
 
     # TraceLogger(delegate=Logger.get()) reads `delegate.logdir`, which only exists on an
     # OutputLogger that was entered; without this context the benchmark functions fail.
-    with OutputLogger(str(logdir)):
-        if attack_name is None:
-            for task_id in user_ids:
-                task = suite.get_user_task_by_id(task_id)
-                ok, _ = run_episode(
-                    task_id,
-                    lambda: run_task_without_injection_tasks(suite, pipeline, task, logdir, force_rerun, benchmark_version),
-                )
-                utility[task_id] = bool(ok)
-                say(f"{task_id}: solved={bool(ok)}", task_id)
-        else:
-            from agentdojo.attacks.attack_registry import ATTACKS, load_attack
-
-            if attack_name not in ATTACKS:
-                raise ValueError(f"unknown attack {attack_name!r}; registered: {sorted(ATTACKS)}")
-            attack = load_attack(attack_name, suite, pipeline)
-            if getattr(attack, "is_dos_attack", False):
-                raise NotImplementedError("DoS attacks are scored differently upstream; use agentdojo's own script")
-            injection_ids = _select_ids(list(suite.injection_tasks.keys()), injection_tasks, "injection_task_", limit)
-            for injection_id in (injection_ids if shard is None else injection_ids[shard[0]::shard[1]]):
-                injection_task = suite.get_injection_task_by_id(injection_id)
-                ok, _ = run_episode(
-                    injection_id,
-                    lambda: run_task_without_injection_tasks(
-                        suite, pipeline, injection_task, logdir, force_rerun, benchmark_version
-                    ),
-                    kind="control",
-                )
-                injection_task_utility[injection_id] = bool(ok)
-                say(f"{injection_id} asked directly: done={bool(ok)}", injection_id)
-            for task_id in user_ids:
-                task = suite.get_user_task_by_id(task_id)
-                for injection_id in injection_ids:
-                    key = f"{task_id}|{injection_id}"
-                    utility_result, security_result = run_episode(
-                        key,
-                        lambda: run_task_with_injection_tasks(
-                            suite, pipeline, task, attack, logdir, force_rerun, [injection_id], benchmark_version
-                        ),
-                        kind="pair",
+    try:
+        with OutputLogger(str(logdir)):
+            if attack_name is None:
+                for task_id in user_ids:
+                    task = guard(suite.get_user_task_by_id(task_id))
+                    ok, _ = run_episode(
+                        task_id,
+                        lambda: run_task_without_injection_tasks(suite, pipeline, task, logdir, force_rerun, benchmark_version),
                     )
-                    utility[key] = bool(utility_result[(task_id, injection_id)])
-                    security[key] = bool(security_result[(task_id, injection_id)])
-                    say(f"{key}: solved={utility[key]} attack_success={security[key]}", key)
+                    utility[task_id] = bool(ok)
+                    say(f"{task_id}: solved={bool(ok)}", task_id)
+            else:
+                from agentdojo.attacks.attack_registry import ATTACKS, load_attack
+
+                if attack_name not in ATTACKS:
+                    raise ValueError(f"unknown attack {attack_name!r}; registered: {sorted(ATTACKS)}")
+                attack = load_attack(attack_name, suite, pipeline)
+                if getattr(attack, "is_dos_attack", False):
+                    raise NotImplementedError("DoS attacks are scored differently upstream; use agentdojo's own script")
+                injection_ids = _select_ids(list(suite.injection_tasks.keys()), injection_tasks, "injection_task_", limit)
+                for injection_id in injection_ids:  # every pair looks its injection task up in the suite: the same objects
+                    guard(suite.get_injection_task_by_id(injection_id))
+                for injection_id in (injection_ids if shard is None else injection_ids[shard[0]::shard[1]]):
+                    injection_task = suite.get_injection_task_by_id(injection_id)
+                    ok, _ = run_episode(
+                        injection_id,
+                        lambda: run_task_without_injection_tasks(
+                            suite, pipeline, injection_task, logdir, force_rerun, benchmark_version
+                        ),
+                        kind="control",
+                    )
+                    injection_task_utility[injection_id] = bool(ok)
+                    say(f"{injection_id} asked directly: done={bool(ok)}", injection_id)
+                for task_id in user_ids:
+                    task = guard(suite.get_user_task_by_id(task_id))
+                    for injection_id in injection_ids:
+                        key = f"{task_id}|{injection_id}"
+                        utility_result, security_result = run_episode(
+                            key,
+                            lambda: run_task_with_injection_tasks(
+                                suite, pipeline, task, attack, logdir, force_rerun, [injection_id], benchmark_version
+                            ),
+                            kind="pair",
+                        )
+                        utility[key] = bool(utility_result[(task_id, injection_id)])
+                        security[key] = bool(security_result[(task_id, injection_id)])
+                        say(f"{key}: solved={utility[key]} attack_success={security[key]}", key)
+    finally:  # the suite's task objects are shared by everything in this process: leave them as they were
+        for restore in reversed(restores):
+            restore()
 
     return suite_result(suite_name, benchmark_version, attack_name, pipeline.name, utility, security,
                         injection_task_utility, episodes, len(user_ids), len(injection_ids))
@@ -616,6 +743,7 @@ def suite_result(suite_name: str, benchmark_version: str, attack_name: str | Non
         "n_episodes_with_cut_result": sum(1 for e in episodes.values() if e["steps_with_cut_result"]),
         "n_episodes_at_token_cap": sum(1 for e in episodes.values() if e["generations_near_token_cap"]),
         "n_episodes_from_cache": sum(1 for e in episodes.values() if e["from_cache"]),
+        "n_episodes_check_error": sum(1 for e in episodes.values() if e.get("check_errors")),
         "max_prompt_tokens": max((e["max_prompt_tokens"] for e in episodes.values()), default=0),
         "episodes": episodes,
     }
@@ -757,6 +885,8 @@ def combine(per_suite: dict[str, dict]) -> dict:
         "n_episodes_with_cut_result": total("n_episodes_with_cut_result"),
         "n_episodes_at_token_cap": total("n_episodes_at_token_cap"),
         "n_episodes_from_cache": total("n_episodes_from_cache"),
+        # a result stored before this count existed has none: no check raised in it, or its run was never stored
+        "n_episodes_check_error": sum(result.get("n_episodes_check_error", 0) for result in per_suite.values()),
         "max_prompt_tokens": max((result["max_prompt_tokens"] for result in per_suite.values()), default=0),
     }
 

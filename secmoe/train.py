@@ -4,6 +4,10 @@ Every method is trained on the same pairs, in the same batches and with the same
 micro-batches and their grouping into optimizer steps depend only on the data, --batch-tokens,
 --pairs-per-update and --seed. Defaults follow SecPO's Llama-3.1-8B recipe: beta 0.1, learning
 rate 1.6e-4, one epoch, 256 pairs per optimizer step, cosine schedule, no warmup, no clipping.
+
+--objective opd trains with SecOPD instead (secmoe/opd.py holds that loop): the same prompts, no response
+labels. Its defaults follow the SecOPD release: 150 steps of 64 sampled responses, Adam at a constant 1e-4
+with betas 0.9 and 0.95.
 """
 from __future__ import annotations
 
@@ -24,11 +28,15 @@ def add_training_arguments(ap) -> None:
     ap.add_argument("--data", default=str(ROOT / "data" / "secpo_olmoe_responses.jsonl"))
     ap.add_argument("--splits", default=str(ROOT / "data" / "splits.json"))
     ap.add_argument("--ref", default=str(ROOT / "data" / "ref_logprobs.jsonl"))
+    ap.add_argument("--objective", choices=["secpo", "opd"], default="secpo",
+                    help="secpo: the preference loss on the stored response pairs. opd: SecOPD, on-policy distillation "
+                         "of the original model on the clean prompt (secmoe/opd.py)")
     ap.add_argument("--beta", type=float, default=0.1)
-    ap.add_argument("--lr", type=float, default=1.6e-4)
+    ap.add_argument("--lr", type=float, default=None, help="default 1.6e-4 (secpo), 1e-4 (opd)")
     ap.add_argument("--epochs", type=int, default=1)
     ap.add_argument("--pairs-per-update", type=int, default=256)
-    ap.add_argument("--schedule", choices=["cosine", "linear", "constant"], default="cosine")
+    ap.add_argument("--schedule", choices=["cosine", "linear", "constant"], default=None, help="default cosine (secpo), constant (opd)")
+    ap.add_argument("--adam-beta2", type=float, default=None, help="default 0.999 (secpo), 0.95 (opd)")
     ap.add_argument("--warmup-ratio", type=float, default=0.0)
     ap.add_argument("--weight-decay", type=float, default=0.0)
     ap.add_argument("--max-grad-norm", type=float, default=0.0, help="0 disables clipping")
@@ -43,6 +51,31 @@ def add_training_arguments(ap) -> None:
     ap.add_argument("--max-updates", type=int, default=0)
     ap.add_argument("--max-micro-steps", type=int, default=0, help="stop after N micro-batches (pilot runs)")
     ap.add_argument("--seed", type=int, default=0)
+    opd = ap.add_argument_group("SecOPD (--objective opd)")
+    opd.add_argument("--rollouts-per-update", type=int, default=64, help="sampled responses per optimizer step")
+    opd.add_argument("--opd-updates", type=int, default=150, help="optimizer steps")
+    opd.add_argument("--max-new-tokens", type=int, default=384, help="cap on a sampled response")
+    opd.add_argument("--temperature", type=float, default=1.0, help="sampling temperature of the responses")
+    opd.add_argument("--gen-batch-tokens", type=int, default=48000,
+                     help="rows x (longest prompt + cap) per sampling batch: 131 KB of cache per token. A batch takes as long as "
+                          "its number of steps whatever its rows, so the default lets a step's 64 responses go in one batch")
+    opd.add_argument("--opd-val-prompts", type=int, default=128, help="validation prompts the KL is measured on with fresh samples")
+    opd.add_argument("--eval-pairs", type=int, default=None,
+                     help="validation pairs of the SecPO loss at --eval-every; default 256 (the end of the run uses them all)")
+
+
+def finish_training_arguments(args):
+    """Fill in the defaults that depend on --objective. Call it right after parse_args()."""
+    opd = args.objective == "opd"
+    if args.lr is None:
+        args.lr = 1e-4 if opd else 1.6e-4
+    if args.schedule is None:
+        args.schedule = "constant" if opd else "cosine"
+    if args.adam_beta2 is None:
+        args.adam_beta2 = 0.95 if opd else 0.999
+    if args.eval_pairs is None:
+        args.eval_pairs = 256
+    return args
 
 
 def load_train_val(args, tok):

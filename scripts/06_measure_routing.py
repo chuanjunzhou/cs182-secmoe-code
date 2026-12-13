@@ -82,6 +82,10 @@ def main():
     ap.add_argument("--max-pairs", type=int, default=0)
     ap.add_argument("--batch-tokens", type=int, default=16000)
     ap.add_argument("--show", type=int, default=2, help="print the token groups of this many pairs as a check")
+    ap.add_argument("--weights", default="security_expert.safetensors",
+                    help="the file in outputs/<name>/ to measure; security_expert_init.safetensors is the expert before training "
+                         "(05_train_routed_expert.py --save-init or --init-only)")
+    ap.add_argument("--tag", default="", help="suffix of the result file, routing_<split><tag>.json: e.g. _init for the untrained expert")
     args = ap.parse_args()
 
     tok = load_tokenizer()
@@ -111,7 +115,7 @@ def main():
             print(f"  {GROUPS[g]:12s} {text[:150]!r}")
 
     model = load_base_model()
-    blocks = load_security_experts(model, ROOT / "outputs" / args.name / "security_expert.safetensors")
+    blocks = load_security_experts(model, ROOT / "outputs" / args.name / args.weights)
     layers, device = sorted(blocks), model.device
     top_k = blocks[layers[0]].top_k
     stats = torch.zeros(len(layers), len(GROUPS), len(COLUMNS), dtype=torch.float64, device=device)
@@ -165,9 +169,9 @@ def main():
     for j, i in enumerate(layers):
         print(f"{i:5d}  " + "  ".join(f"{v:.2f}" for v in cell["weight_when_selected"][j].tolist()))
 
-    out = ROOT / "outputs" / args.name / f"routing_{args.split}.json"
+    out = ROOT / "outputs" / args.name / f"routing_{args.split}{args.tag}.json"
     out.write_text(json.dumps(dict(
-        name=args.name, split=args.split, pairs=len(kept), layers=layers, groups=GROUPS, top_k=top_k,
+        name=args.name, weights=args.weights, split=args.split, pairs=len(kept), layers=layers, groups=GROUPS, top_k=top_k,
         overall={k: v.item() for k, v in overall.items()},
         per_block={k: v.tolist() for k, v in per_block.items()},
         per_group={k: v.tolist() for k, v in per_group.items()},

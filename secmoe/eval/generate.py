@@ -3,7 +3,9 @@
 * ``VllmGenerator``: bulk generation with vLLM (``.venv-vllm``). The default; ~1-2 orders of magnitude
   faster than HF generate on this hardware.
 * ``HfGenerator``: batched, left-padded ``transformers`` generation; the fallback for checkpoints vLLM
-  cannot load (custom modules, masked-block variants).
+  cannot load (custom modules, masked-block variants). It also loads a pointer directory
+  (``secmoe.routed_expert.export_pointer_checkpoint``): the base model with security experts that no standard
+  checkpoint can hold, such as the always-on control.
 * ``DummyGenerator``: for CPU tests of the pipeline; never use for numbers.
 
 Prompts are already rendered strings (``secmoe.prompts.render``) that start with the bos text, so every
@@ -164,10 +166,16 @@ class HfGenerator:
         self.max_model_len = max_model_len
         kwargs = dict(dtype=getattr(torch, dtype))  # no device_map: works without accelerate
         t0 = time.time()
-        try:
-            self.model = AutoModelForCausalLM.from_pretrained(model, experts_implementation=experts_implementation, **kwargs)
-        except (TypeError, ValueError):
-            self.model = AutoModelForCausalLM.from_pretrained(model, **kwargs)
+        if (Path(model) / "secmoe_pointer.json").is_file():  # the base model with experts that are no standard checkpoint
+            from secmoe.routed_expert import load_pointer_checkpoint
+
+            self.model = load_pointer_checkpoint(model, dtype=kwargs["dtype"], experts_implementation=experts_implementation)
+            self.name = f"hf:{model} (pointer)"
+        else:
+            try:
+                self.model = AutoModelForCausalLM.from_pretrained(model, experts_implementation=experts_implementation, **kwargs)
+            except (TypeError, ValueError):
+                self.model = AutoModelForCausalLM.from_pretrained(model, **kwargs)
         self.model.to(device).eval()
         self.load_seconds = time.time() - t0
         self.eos_id = eos_token_id(self.tok)

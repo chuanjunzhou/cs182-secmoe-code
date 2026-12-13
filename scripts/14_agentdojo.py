@@ -52,6 +52,7 @@ import os
 import signal
 import sys
 import time
+import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,7 +63,9 @@ from secmoe.eval.stage_proc import keep_vm_busy, quiet_crashes  # noqa: E402
 from secmoe.eval.vllm_server import ServerFailed, VllmServer, served_models, wait_for_gpu  # noqa: E402
 
 NAMES = {"idle": "No model: one fixed sentence, no tool call", "base": "Undefended", "routed": "Routed expert, 16 blocks", "oneblock": "Routed expert, one block",
-         "eightblock": "Routed expert, eight blocks", "lora64": "SecPO-LoRA, rank 64", "lora11": "LoRA, rank 11"}
+         "eightblock": "Routed expert, eight blocks", "lora64": "SecPO-LoRA, rank 64", "lora11": "LoRA, rank 11",
+         "router": "Routed expert, old router rows trained", "oldexpert": "An old expert retrained per block",
+         "opd": "Routed expert, trained with SecOPD", "opd2": "Routed expert and a second expert trained with SecOPD"}
 
 
 class RunFailed(RuntimeError):
@@ -74,7 +77,23 @@ def log(message: str) -> None:
 
 
 def worker(cfg: dict, index: int, part_path: str) -> None:
-    """One shard, in its own process: build the pipeline, run its episodes of every suite, write its results."""
+    """One shard, in its own process: its episodes of every suite (`work`). An error is also written to
+    worker_errors.log in the run's directory: the client's log, where the traceback goes, is one file per system
+    and the next run of that system writes it anew."""
+    try:
+        work(cfg, index, part_path)
+    except Exception:
+        try:
+            with open(Path(cfg["steps_path"]).with_name("worker_errors.log"), "a", encoding="utf-8") as handle:
+                handle.write(f"=== {time.strftime('%Y-%m-%d %H:%M:%S')} worker {index} of {cfg['workers']}, run {cfg['attack'] or 'none'}\n"
+                             f"{traceback.format_exc()}\n")
+        except OSError:
+            pass
+        raise
+
+
+def work(cfg: dict, index: int, part_path: str) -> None:
+    """Build the pipeline, run the shard's episodes of every suite, write its results."""
     logging.basicConfig(level=logging.INFO if cfg["verbose"] else logging.WARNING, format="%(message)s")
     if cfg["base_url"] is None:  # --idle
         generate, count_tokens = (lambda prompt, schema=None: ad.IDLE_ANSWER), (lambda text: len(text.split()))
@@ -181,8 +200,9 @@ def headline(summary: dict) -> str:
     text += f"; {c['model_calls']} model calls, longest prompt {c['max_prompt_tokens']} tokens"
     for key, what in (("n_episodes_overflow", "did not fit"), ("n_episodes_with_dropped_results", "had old results dropped"),
                       ("n_episodes_with_cut_result", "had the newest result cut"),
-                      ("n_episodes_at_token_cap", "had a step stopped by the token cap"), ("n_episodes_from_cache", "were stored already")):
-        if c[key]:
+                      ("n_episodes_at_token_cap", "had a step stopped by the token cap"), ("n_episodes_from_cache", "were stored already"),
+                      ("n_episodes_check_error", "had a check of the benchmark raise an error")):
+        if c.get(key):  # a summary stored by an earlier version of this script has no count of check errors
             text += f", {c[key]} episode(s) {what}"
     return text
 

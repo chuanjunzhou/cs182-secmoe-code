@@ -29,7 +29,7 @@ if torch is not None:
     from secmoe.routed_expert import add_security_experts, calibrate_router_rows, trainable_parameters
     from secmoe.secpo import evaluate, pair_batches, pair_logprobs, secpo_loss
     from secmoe.tests.test_routed_expert import (EXPERTS, HID, INTER, LAYERS, PAD, inputs, synthetic_pairs, tiny_model)
-    from secmoe.train import add_training_arguments, build_updates, train_secpo
+    from secmoe.train import add_training_arguments, build_updates, finish_training_arguments, train_secpo
 
 RANK = 4
 
@@ -176,7 +176,8 @@ class OptimizerAndLoopTests(unittest.TestCase):
     def _args(self, *extra):
         ap = argparse.ArgumentParser()
         add_training_arguments(ap)
-        return ap.parse_args(["--batch-tokens", "120", "--pairs-per-update", "6", "--lr", "1e-2", "--beta", "1.0", *extra])
+        return finish_training_arguments(
+            ap.parse_args(["--batch-tokens", "120", "--pairs-per-update", "6", "--lr", "1e-2", "--beta", "1.0", *extra]))
 
     def test_shared_loop_trains_lora_and_logs(self):
         model, pairs = tiny_model(), synthetic_pairs(24)

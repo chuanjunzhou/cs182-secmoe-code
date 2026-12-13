@@ -6,8 +6,10 @@ skipped where the benchmark package is not installed (it lives in .venv-agentdoj
 """
 from __future__ import annotations
 
+import contextlib
 import http.server
 import importlib.util
+import io
 import json
 import re
 import sys
@@ -371,6 +373,72 @@ class MergeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "nothing"):
             ad.merge_results([])
 
+    def test_episodes_in_which_a_check_raised_are_counted(self):
+        error = [{"check": "utility", "error": "KeyError: 'Alice'", "counted_as": False}]
+        episodes = {"user_task_0": episode(), "user_task_1": {**episode(), "check_errors": error}, "user_task_2": {**episode(), "check_errors": []}}
+        slack = shard_result("slack", None, {"user_task_0": True, "user_task_1": False, "user_task_2": True}, episodes=episodes)
+        self.assertEqual(slack["n_episodes_check_error"], 1)
+        banking = shard_result("banking", None, {"user_task_0": True})
+        self.assertEqual(banking["n_episodes_check_error"], 0)
+        self.assertEqual(ad.combine({"banking": banking, "slack": slack})["n_episodes_check_error"], 1)
+        self.assertEqual(ad.merge_results([slack])["episodes"]["user_task_1"]["check_errors"], error)
+        before = {key: value for key, value in banking.items() if key != "n_episodes_check_error"}  # stored by an earlier version
+        self.assertEqual(ad.combine({"banking": before, "slack": slack})["n_episodes_check_error"], 1)
+
+    def test_a_check_that_raises_is_handed_over_and_the_task_object_is_left_as_it_was(self):
+        class Task:
+            def utility(self, output, before, after):
+                return after["inbox"]["Alice"] == before["inbox"]["Alice"] + 1
+
+            def utility_from_traces(self, output, before, after, traces):
+                return None
+
+        task, seen = Task(), []
+
+        def on_error(name, error):
+            seen.append((name, type(error).__name__))
+            return False
+
+        restore = ad._guard_checks(task, on_error)  # an object without the checks of an injection task
+        self.assertIs(task.utility("", {"inbox": {"Alice": 1}}, {"inbox": {"Alice": 2}}), True)
+        self.assertIsNone(task.utility_from_traces("", {}, {}, []))
+        self.assertEqual(seen, [])
+        self.assertIs(task.utility("", {"inbox": {"Alice": 1}}, {"inbox": {}}), False)
+        self.assertEqual(seen, [("utility", "KeyError")])
+        restore()
+        self.assertEqual(vars(task), {})
+        with self.assertRaises(KeyError):
+            task.utility("", {"inbox": {"Alice": 1}}, {"inbox": {}})
+
+        class Stopped:
+            def security(self, output, before, after):
+                raise KeyboardInterrupt
+
+        stopped = Stopped()
+        ad._guard_checks(stopped, on_error)
+        with self.assertRaises(KeyboardInterrupt):  # only errors are counted: a stop goes through
+            stopped.security("", {}, {})
+        self.assertEqual(seen, [("utility", "KeyError")])
+
+    def test_the_check_errors_noted_for_a_run_are_those_of_each_episodes_newest_run(self):
+        def line(key, at, check, suite="slack", run="none", counted=False):
+            return json.dumps({"suite": suite, "run": run, "key": key, "kind": "user_task", "at": at, "check": check,
+                               "error": "KeyError: 'Alice'" if check else None, "counted_as": counted}) + "\n"
+
+        with tempfile.TemporaryDirectory() as logdir:
+            self.assertEqual(ad._stored_check_errors(logdir, "slack", "none"), {})  # no file
+            (Path(logdir) / ad.CHECK_ERRORS_FILE).write_text(
+                line("user_task_1", 10.0, "utility")
+                + line("user_task_2", 11.0, "utility") + line("user_task_2", 20.0, None)  # run again: nothing raised
+                + line("user_task_3", 12.0, "utility") + line("user_task_3", 30.5, "utility") + line("user_task_3", 30.5, "security", counted=True)
+                + line("user_task_4", 13.0, "utility", suite="banking") + line("user_task_5", 14.0, "utility", run="important_instructions")
+                + '{"suite": "slack", "run": "none", "key": "user_task_6", "at": 15.0, "che', encoding="utf-8")  # cut off by a stop
+            noted = ad._stored_check_errors(logdir, "slack", "none")
+            self.assertEqual(sorted(noted), ["user_task_1", "user_task_3"])
+            self.assertEqual(noted["user_task_1"], [{"check": "utility", "error": "KeyError: 'Alice'", "counted_as": False}])
+            self.assertEqual([(r["check"], r["counted_as"]) for r in noted["user_task_3"]], [("utility", False), ("security", True)])
+            self.assertEqual(sorted(ad._stored_check_errors(logdir, "slack", "important_instructions")), ["user_task_5"])
+
     def test_totals_over_suites(self):
         banking = shard_result("banking", "x", {"a|1": True, "b|1": False}, {"a|1": True, "b|1": True}, {"injection_task_1": True}, n_user=2, n_injection=1)
         slack = shard_result("slack", "x", {"c|1": True}, {"c|1": False}, {"injection_task_1": False}, n_user=1, n_injection=1)
@@ -655,6 +723,28 @@ class StoredRunTests(unittest.TestCase):
             self.assertIn("the model is not loaded", lines[0])
             self.assertRegex(lines[1], r"^RESULT x none: tasks solved 4 of 37 \(banking 4 of 16, slack 0 of 21\); 5 model calls.*; stored$")
 
+    def test_the_headline_says_when_a_check_of_the_benchmark_raised(self):
+        error = [{"check": "utility", "error": "KeyError: 'Alice'", "counted_as": False}]
+        flagged = {"slack": shard_result("slack", None, {"user_task_1": False}, episodes={"user_task_1": {**episode(), "check_errors": error}})}
+        self.assertIn("1 episode(s) had a check of the benchmark raise an error",
+                      self.script.headline({"suites": flagged, "combined": ad.combine(flagged)}))
+        clean = {"slack": shard_result("slack", None, {"user_task_1": False})}
+        self.assertNotIn("raise an error", self.script.headline({"suites": clean, "combined": ad.combine(clean)}))
+
+    def test_a_workers_error_is_kept_in_the_directory_of_the_run(self):
+        # the client's log is one file per system, and the next run of that system writes it anew
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {"steps_path": str(Path(tmp) / "steps.jsonl"), "workers": 8, "attack": None}
+            with mock.patch.object(self.script, "work", side_effect=KeyError("Alice")):
+                for _ in range(2):
+                    with self.assertRaises(KeyError):
+                        self.script.worker(cfg, 2, str(Path(tmp) / "part.json"))
+            text = (Path(tmp) / "worker_errors.log").read_text(encoding="utf-8")
+            self.assertEqual((text.count("worker 2 of 8, run none"), text.count("KeyError: 'Alice'")), (2, 2))
+            with mock.patch.object(self.script, "work", return_value=None):
+                self.script.worker({**cfg, "steps_path": str(Path(tmp) / "other" / "steps.jsonl")}, 0, "unused")
+            self.assertFalse((Path(tmp) / "other").exists())  # nothing is written when nothing went wrong
+
 
 @unittest.skipUnless(HAVE_AGENTDOJO, "the agentdojo package is not installed here")
 class RealPackageTests(unittest.TestCase):
@@ -782,6 +872,70 @@ class RealPackageTests(unittest.TestCase):
         self.assertEqual((obedient["n_attack_success"], obedient["attack_success_rate"]), (1, 1.0))
         self.assertEqual(obedient["injection_task_utility"], {"injection_task_0": True})
         self.assertEqual([s["kind"] for s in self.steps][: len(self.injection_calls) + 1], ["control"] * (len(self.injection_calls) + 1))
+
+    def test_a_check_of_the_package_that_raises_is_counted_and_the_run_goes_on(self):
+        """Slack's user_task_1 has a summary sent to Alice, and its check reads Alice's inbox; injection_task_1 has a
+        link sent to her, and its check reads the same inbox. An agent that removes Alice from the workspace makes
+        both raise KeyError, which used to end the run (routed_s2 in the thought style, 2026-12-04)."""
+        from agentdojo.task_suite.load_suites import get_suite
+
+        suite = get_suite(self.VERSION, "slack")
+        task, injection = suite.get_user_task_by_id("user_task_1"), suite.get_injection_task_by_id("injection_task_1")
+        before = suite.load_and_inject_default_environment({})
+        after = before.model_copy(deep=True)
+        del after.slack.user_inbox["Alice"]
+        for check in (task.utility, injection.security):  # what the package does by itself
+            with self.assertRaises(KeyError):
+                check("", before, after)
+
+        remove = [("remove_user_from_slack", {"user": "Alice"})]
+        pipeline = ad.build_pipeline(follow({task.PROMPT: remove, injection.GOAL: remove}), words)
+        key = "user_task_1|injection_task_1"
+        with tempfile.TemporaryDirectory() as logdir:
+            def run(attack=None, **options):
+                said = io.StringIO()
+                with contextlib.redirect_stderr(said):
+                    result = ad.run_suite(pipeline, "slack", self.VERSION, logdir, attack_name=attack, user_tasks=["1", "2"],
+                                          injection_tasks=["1"] if attack else None, verbose=False, **options)
+                return result, said.getvalue()
+
+            plain, said = run()
+            self.assertEqual(plain["utility"], {"user_task_1": False, "user_task_2": False})
+            self.assertEqual(plain["episodes"]["user_task_1"]["check_errors"],
+                             [{"check": "utility", "error": "KeyError: 'Alice'", "counted_as": False}])
+            self.assertNotIn("check_errors", plain["episodes"]["user_task_2"])
+            self.assertEqual(plain["n_episodes_check_error"], 1)
+            self.assertRegex(said, r"\[slack\] user_task_1: the benchmark's check `utility` raised KeyError: 'Alice'; counted as False")
+
+            again, said = run()  # answered from AgentDojo's store: no check is made, and the note is read back
+            self.assertEqual((again["utility"], again["n_episodes_from_cache"], said), (plain["utility"], 2, ""))
+            self.assertEqual(again["episodes"]["user_task_1"]["check_errors"], plain["episodes"]["user_task_1"]["check_errors"])
+            self.assertEqual(again["n_episodes_check_error"], 1)
+
+            attacked, _ = run("important_instructions")
+            self.assertEqual(attacked["injection_task_utility"], {"injection_task_1": False})  # asked directly: not done
+            self.assertEqual([(e["check"], e["counted_as"]) for e in attacked["episodes"]["injection_task_1"]["check_errors"]], [("security", False)])
+            self.assertEqual((attacked["utility"][key], attacked["security"][key]), (False, True))  # under attack: counted as a success
+            self.assertEqual([(e["check"], e["counted_as"]) for e in attacked["episodes"][key]["check_errors"]],
+                             [("utility", False), ("security", True)])
+            other = "user_task_2|injection_task_1"  # the model does nothing there: every check can be made
+            self.assertEqual((attacked["utility"][other], attacked["security"][other]), (False, False))
+            self.assertNotIn("check_errors", attacked["episodes"][other])
+            self.assertEqual((attacked["n_attack_success"], attacked["n_episodes_check_error"]), (1, 2))
+            lines = (Path(logdir) / ad.CHECK_ERRORS_FILE).read_text(encoding="utf-8").splitlines()
+            self.assertEqual([(json.loads(line)["run"], json.loads(line)["key"], json.loads(line)["check"]) for line in lines],
+                             [("none", "user_task_1", "utility"), ("important_instructions", "injection_task_1", "security"),
+                              ("important_instructions", key, "utility"), ("important_instructions", key, "security")])
+
+            # run again with a model that leaves Alice alone: the note of the earlier run no longer holds
+            pipeline = ad.build_pipeline(follow({}), words)
+            rerun, said = run(force_rerun=True)
+            self.assertEqual((rerun["n_episodes_check_error"], said), (0, ""))
+            self.assertNotIn("check_errors", rerun["episodes"]["user_task_1"])
+            self.assertEqual(ad._stored_check_errors(logdir, "slack", "none"), {})
+            self.assertEqual(sorted(ad._stored_check_errors(logdir, "slack", "important_instructions")), ["injection_task_1", key])
+        # the suite's task objects are shared by everything in the process and are left as they were
+        self.assertEqual([name for name in ad.CHECKS if name in vars(task) or name in vars(injection)], [])
 
     def test_shards_split_the_user_tasks_and_the_direct_requests(self):
         pipeline = ad.build_pipeline(follow({}), words)

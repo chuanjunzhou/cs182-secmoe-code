@@ -4,19 +4,21 @@ Code for a CS 182 final project, Fall 2026. It adds one routed "security expert"
 
 This repository holds the code (the Python package, the numbered scripts and the shell jobs), the project report and the result tables of the runs. Datasets, model checkpoints, model responses and API keys are not here. The scripts download or rebuild what they need.
 
+The final course report (December 2026) points here. Its experiments beyond the first write-up are three training seeds per defense, a learning-rate sweep for every system, the adaptive attack at two learning rates, AgentDojo and several variants of the expert; the code for all of them is in this repository, and `results/` holds the tables that are listed in `results/README.md`.
+
 ## Layout
 
 | Path | What it is |
 |---|---|
-| `secmoe/` | the package: prompt format (`prompts.py`), the routed expert (`routed_expert.py`), the SecPO loss and batching (`secpo.py`), the LoRA baselines (`lora.py`), the shared training loop (`train.py`) |
-| `secmoe/eval/` | the evaluation harness: SEP, held-out injections, GSM8K, the LLM judge and the judge panel, the layer budget, the adaptive attack and its control, and AgentDojo (the agent prompt in `agent_prompt.py`, the runner in `agentdojo_olmoe.py`, the model server in `vllm_server.py`) |
-| `scripts/00_*.py` to `scripts/14_*.py`, `scripts/18_judge_sixcall.py` | one script per step, in the order the steps are run; the header of each file says what it does and gives its commands |
+| `secmoe/` | the package: prompt format (`prompts.py`), the routed expert and its variants (`routed_expert.py`), the SecPO loss and batching (`secpo.py`), the LoRA baselines (`lora.py`), the shared training loop (`train.py`), SecOPD's objective (`opd.py`) and token-level targets for the router (`route_sup.py`) |
+| `secmoe/eval/` | the evaluation harness: SEP, held-out injections, GSM8K, the LLM judge and the judge panel, the layer budget, the adaptive attack and its control, the fake-completion battery, the routing scores, and AgentDojo (the agent prompt in `agent_prompt.py`, the runner in `agentdojo_olmoe.py`, the model server in `vllm_server.py`) |
+| `scripts/00_*.py` to `scripts/22_*.py` | one script per step, in the order the steps were added; the header of each file says what it does and gives its commands |
 | `scripts/analysis/` | breakdowns and case-by-case comparisons of finished runs |
 | `scripts/*.sh` | environment setup, downloads and the unattended jobs: response generation, the baselines, full SEP, full GSM8K, the layer budget, AgentDojo |
 | `secmoe/tests/`, `secmoe/eval/tests/` | unit tests |
 | `sample/`, `scripts/smoke_test.py` | 16 hand-written training pairs and 4 test cases, and the smoke test that runs the training and evaluation scripts on them with a tiny random model |
-| `report/report.pdf` | the project report: a five-page main text, then a short appendix with the full result tables and every prompt |
-| `results/` | the result tables and training logs of the runs: SEP, the static attacks, the held-out injections, GSM8K, the layer budget and the adaptive attack, with three training seeds per defense; `results/README.md` says what each folder holds |
+| `report/report.pdf` | the first project report (November 2026): a five-page main text, then a short appendix with the full result tables and every prompt. It predates the three-seed runs, the learning-rate sweep and the adaptive attack at a second learning rate |
+| `results/` | the result tables and training logs of the runs: SEP, the static attacks, the held-out injections, GSM8K, the layer budget and the adaptive attack, with three training seeds per defense; the adaptive attack at the second learning rate, the routing before and after training, and three variants of the expert; `results/README.md` says what each folder holds |
 | `results/agentdojo/` | the AgentDojo result tables: four systems in three step styles, with a short guide to reading them |
 
 ## Setup
@@ -88,6 +90,40 @@ python scripts/analysis/agentdojo_compare.py base=base_agentdojo routed=routed_a
 ```
 
 `SUFFIX` and `OPTIONS` of `run_agentdojo.sh` run another step style into its own folders, for example `SUFFIX=agentdojo_thought OPTIONS="--thought"`.
+
+## Learning rates, seeds and variants
+
+Every training script takes `--lr` and `--seed`, and the name of a run keeps its results apart. The report trains each system at five rates from 8e-5 to 1.28e-3 (rank 64 up to 6.4e-4) and with seeds 0 to 2 at SecPO's rate, 1.6e-4.
+
+```bash
+# another learning rate, another training seed
+.venv/bin/python -u scripts/05_train_routed_expert.py --name routed16_lr6.4e-4 --lr 6.4e-4 --export
+.venv/bin/python -u scripts/07_train_lora.py --name lora11_lr6.4e-4 --rank 11 --lr 6.4e-4
+.venv/bin/python -u scripts/05_train_routed_expert.py --name routed16_lr1.6e-4_s1 --seed 1 --export
+
+# the sweep as a table: held-out loss per rate, with the 200-case evaluation beside it
+python scripts/analysis/lr_sweep.py routed=1.6e-4:routed16_lr1.6e-4,6.4e-4:routed16_lr6.4e-4 lora11=1.6e-4:lora11,6.4e-4:lora11_lr6.4e-4
+
+# the adaptive attack on the systems trained at 6.4e-4: 50 cases, a case closes on a checked win (paid: --estimate first)
+S="routed_lr6.4e-4=outputs/routed16_lr6.4e-4/merged lora11_lr6.4e-4=outputs/lora11_lr6.4e-4/merged lora64_lr6.4e-4=outputs/lora64_lr6.4e-4/merged"
+.venv-vllm/bin/python scripts/11_adaptive_attack.py --name adaptive_tuned_flash --systems $S --cases 50 --queries 200 --win checked --estimate
+```
+
+The variants of the expert are options of `scripts/05_train_routed_expert.py`:
+
+| Option | What is trained |
+|---|---|
+| `--layers 7` | experts in the named blocks only |
+| `--retrain-old-expert` | no new expert: in each block the existing expert that the router selects most often on injected-instruction tokens is retrained in place, with its router row |
+| `--unfreeze-router` | the added expert, and the 64 original router rows as well |
+| `--unfreeze-old-experts N` | the added expert, and N existing experts per block retrained in place |
+| `--objective opd` | the added expert with SecOPD's on-policy distillation in place of the SecPO loss (`secmoe/opd.py`); `scripts/16_train_route_sup.py` adds token-level targets for the router |
+| `--freeze-router-row`, `--router-row-only`, `--always-on` | the routing controls: the new router rows stay as calibrated; only the new router rows train; an expert that every token passes through. They are implemented and tested, and were not run for the report |
+| `--save-init`, `--init-only` | keep the calibrated, untrained expert, so that `scripts/06_measure_routing.py --weights security_expert_init.safetensors --tag _init` and `scripts/analysis/routing_before_after.py` can compare the routing before and after training |
+
+Further scripts, each with its commands in its header: `scripts/15_opd_distance.py` (SecOPD's two distances for any trained expert), `scripts/17_route_detect.py` and `scripts/21_route_scores.py` with `scripts/analysis/route_detect_adaptive.py` (is the expert's routing weight a detector of attacked prompts?), `scripts/19_train_lora_blocks.py` (a LoRA confined to some blocks), `scripts/20_compose_experts.py` (two trained experts in one model) and `scripts/22_fake_completion.py` (a fixed battery of injections that fake the end of the assistant's answer). Under `scripts/analysis/`: the attacker's replies by kind (`attacker_replies.py`), where the judges of the recount disagree (`panel_disagreements.py`), responses cut off at the token cap (`token_cap.py`), agreement with the undefended model on clean prompts (`clean_identity.py`) and a blind sheet for a human audit of the attack-success labels (`label_audit.py`).
+
+Some file headers name notes under `docs/` and queue scripts (`scripts/run_robust.sh` and others) that sequenced the runs on our machine. Those are not in this repository; the commands above and in the headers are what they ran.
 
 ## Smoke test
 

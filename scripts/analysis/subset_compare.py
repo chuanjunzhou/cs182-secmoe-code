@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """The standard evaluation (SEP subset, its six static attacks, held-out injections) of several checkpoints, case by case.
 
-  python scripts/analysis/subset_compare.py routed=outputs/routed16_lr1.6e-4_judge32b lora11=outputs/lora11_judge32b
+  python scripts/analysis/subset_compare.py routed=outputs/routed16_lr1.6e-4_judge32b router=outputs/routed16_router_judge32b
       [NAME=RUN_DIR ...] [--repeat NAME=RUN_DIR] [--out FILE.md]
 
 The first run is the reference. scripts/09_compare_runs.py covers the SEP probe rows; this script adds the judge's

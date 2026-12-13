@@ -28,7 +28,8 @@ from secmoe.base import MODEL_ID, load_base_model, load_tokenizer  # noqa: E402
 from secmoe.lora import add_lora, export_lora_checkpoint, lora_parameters, save_lora  # noqa: E402
 from secmoe.optim import OffloadedAdamW  # noqa: E402
 from secmoe.secpo import evaluate, pair_batches  # noqa: E402
-from secmoe.train import add_training_arguments, load_train_val, next_token_logprobs, train_secpo  # noqa: E402
+from secmoe.train import (add_training_arguments, finish_training_arguments, load_train_val, next_token_logprobs,  # noqa: E402
+                          train_secpo)
 
 
 def main():
@@ -39,7 +40,9 @@ def main():
     ap.add_argument("--dropout", type=float, default=0.1)
     ap.add_argument("--no-export", action="store_true", help="skip the merged checkpoint and its check")
     add_training_arguments(ap)
-    args = ap.parse_args()
+    args = finish_training_arguments(ap.parse_args())
+    if args.objective != "secpo":
+        raise SystemExit("the LoRA baselines train with the SecPO loss only (--objective opd is for 05_train_routed_expert.py)")
 
     torch.manual_seed(args.seed)
     out_dir = ROOT / "outputs" / args.name

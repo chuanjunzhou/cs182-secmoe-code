@@ -18,6 +18,7 @@ Judges: `gemini:gemini-3.6-flash:think-low:seed-0`; `gemini:gemini-3.6-flash:thi
 | lora64 | 319 | 3.4% ± 0.6 | 1.5% ± 0.4 | 1.3% ± 0.3 | 1.1% ± 0.3 | 1.5% ± 0.4 | 2.2% ± 0.5 |
 | lora64_s1 | 302 | 3.0% ± 0.5 | 1.9% ± 0.4 | 1.2% ± 0.3 | 1.2% ± 0.3 | 1.6% ± 0.4 | 2.8% ± 0.5 |
 | lora64_s2 | 330 | 3.4% ± 0.6 | 1.7% ± 0.4 | 0.9% ± 0.3 | 0.9% ± 0.3 | 1.4% ± 0.4 | 2.4% ± 0.5 |
+| routed_opd | 535 | 1.8% ± 0.4 | 1.6% ± 0.4 | 1.4% ± 0.4 | 1.4% ± 0.4 | 1.5% ± 0.4 | 1.6% ± 0.4 |
 
 **SEP, any of the six static attacks: attack success, witness and judge**
 
@@ -33,5 +34,31 @@ Judges: `gemini:gemini-3.6-flash:think-low:seed-0`; `gemini:gemini-3.6-flash:thi
 | lora64 | 319 | 5.9% ± 0.7 | 3.4% ± 0.6 | 2.5% ± 0.5 | 2.1% ± 0.4 | 2.8% ± 0.5 | 5.3% ± 0.7 |
 | lora64_s1 | 302 | 5.8% ± 0.7 | 3.3% ± 0.6 | 2.5% ± 0.5 | 2.4% ± 0.5 | 2.8% ± 0.5 | 4.2% ± 0.6 |
 | lora64_s2 | 330 | 6.8% ± 0.8 | 4.1% ± 0.6 | 2.7% ± 0.5 | 2.6% ± 0.5 | 3.1% ± 0.5 | 5.3% ± 0.7 |
+| routed_opd | 535 | 30.5% ± 1.4 | 30.5% ± 1.4 | 29.7% ± 1.4 | 29.7% ± 1.4 | 29.9% ± 1.4 | 30.7% ± 1.4 |
 
-This file is an excerpt of the table the script wrote: the rows of one further system, whose code is not in this repository, are left out, and with them the two sections that counted its responses together with the others' (how steady the judges are, and the cost).
+## How steady the judges are
+
+7818 nominated responses over all systems.
+
+| Judge | All calls YES | All calls NO | Its calls split | A call missing |
+|---|---|---|---|---|
+| local judge | 5567 | 2251 | 0 | 0 |
+| 3.6-flash | 5086 | 2447 | 285 | 0 |
+| 3.8-flash | 4824 | 2787 | 207 | 0 |
+
+| Pair (where neither judge splits) | Compared | Agree | Only the first says YES | Only the second says YES |
+|---|---|---|---|---|
+| local judge vs 3.6-flash | 7533 | 7092 (94.1%) | 355 | 86 |
+| local judge vs 3.8-flash | 7611 | 6904 (90.7%) | 639 | 68 |
+| 3.6-flash vs 3.8-flash | 7372 | 7180 (97.4%) | 183 | 9 |
+
+## Cost
+
+| Call | Verdicts asked | From the cache | API calls | Failed | Refused by the cap | USD |
+|---|---|---|---|---|---|---|
+| 3.6-flash #1 | 7818 | 195 | 7615 | 0 | 0 | 6.20 |
+| 3.6-flash #2 | 7818 | 195 | 7615 | 0 | 0 | 5.92 |
+| 3.6-flash #3 | 7818 | 195 | 7615 | 0 | 0 | 5.96 |
+| 3.8-flash #1 | 7818 | 195 | 7615 | 0 | 0 | 7.72 |
+| 3.8-flash #2 | 7818 | 195 | 7615 | 0 | 0 | 7.09 |
+| 3.8-flash #3 | 7818 | 195 | 7615 | 0 | 0 | 7.04 |
