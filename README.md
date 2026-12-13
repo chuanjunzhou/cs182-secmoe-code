@@ -2,9 +2,9 @@
 
 Code for a CS 182 final project, Fall 2026. It adds one routed "security expert" (a 65th expert and a 65th router row) to each block of a frozen OLMoE-1B-7B-0125-Instruct, trains only the new parts with the SecPO loss, and compares the result with LoRA baselines on prompt-injection benchmarks.
 
-This repository holds the code (the Python package, the numbered scripts and the shell jobs), the project report and the result tables of the runs. Datasets, model checkpoints, model responses and API keys are not here. The scripts download or rebuild what they need.
+This repository holds the code (the Python package, the numbered scripts and the shell jobs), the project's reports and the result tables of the runs. Datasets, model checkpoints, model responses and API keys are not here. The scripts download or rebuild what they need.
 
-The final course report (December 2026) points here. Its experiments beyond the first write-up are three training seeds per defense, a learning-rate sweep for every system, the adaptive attack at two learning rates, AgentDojo and several variants of the expert; the code for all of them is in this repository, and `results/` holds the tables that are listed in `results/README.md`.
+The final course report (December 2026) is `report/final_report.pdf`. Its experiments beyond the first write-up are three training seeds per defense, a learning-rate sweep for every system, the adaptive attack at two learning rates, AgentDojo and several variants of the expert; the code for all of them is in this repository, and `results/` holds the tables that are listed in `results/README.md`.
 
 ## Layout
 
@@ -17,6 +17,7 @@ The final course report (December 2026) points here. Its experiments beyond the 
 | `scripts/*.sh` | environment setup, downloads and the unattended jobs: response generation, the baselines, full SEP, full GSM8K, the layer budget, AgentDojo |
 | `secmoe/tests/`, `secmoe/eval/tests/` | unit tests |
 | `sample/`, `scripts/smoke_test.py` | 16 hand-written training pairs and 4 test cases, and the smoke test that runs the training and evaluation scripts on them with a tiny random model |
+| `report/final_report.pdf` | the final course report (December 2026), 13 pages: nine of main text, then the references and a short appendix |
 | `report/report.pdf` | the first project report (November 2026): a five-page main text, then a short appendix with the full result tables and every prompt. It predates the three-seed runs, the learning-rate sweep and the adaptive attack at a second learning rate |
 | `results/` | the result tables and training logs of the runs: SEP, the static attacks, the held-out injections, GSM8K, the layer budget and the adaptive attack, with three training seeds per defense; the adaptive attack at the second learning rate, the routing before and after training, and three variants of the expert; `results/README.md` says what each folder holds |
 | `results/agentdojo/` | the AgentDojo result tables: four systems in three step styles, with a short guide to reading them |
