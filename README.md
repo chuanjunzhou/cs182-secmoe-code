@@ -1,152 +1,172 @@
-# A Routed Security Expert for Prompt Injection Robustness in a Frozen Mixture-of-Experts Model
+# A routed security expert for prompt-injection robustness in a frozen MoE
 
-Code for a CS 182 final project, Fall 2026. It adds one routed "security expert" (a 65th expert and a 65th router row) to each block of a frozen OLMoE-1B-7B-0125-Instruct, trains only the new parts with the SecPO loss, and compares the result with LoRA baselines on prompt-injection benchmarks.
+**UC Berkeley · EECS 182/282A · Fall 2026**
 
-This repository holds the code (the Python package, the numbered scripts and the shell jobs), the project's reports and the result tables of the runs. Datasets, model checkpoints, model responses and API keys are not here. The scripts download or rebuild what they need.
+Thompson Zhou, Eason Wei, Divit Chopra and Rongtian Ye
 
-The final course report (December 2026) is `report/final_report.pdf`. Its experiments beyond the first write-up are three training seeds per defense, a learning-rate sweep for every system, the adaptive attack at two learning rates, AgentDojo and several variants of the expert; the code for all of them is in this repository, and `results/` holds the tables that are listed in `results/README.md`.
+[Final report](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/report/final_report.pdf) · [Result archive](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/results/README.md) · [Data processing](#data-processing) · [Block sweep](#how-many-blocks-need-a-security-expert) · [Adaptive injection](#adaptive-prompt-injection) · [Other benchmarks](#other-benchmarks)
 
-## Layout
+When a user asks a model to summarize an email, can the model ignore a command hidden inside that email? We study how much of this behavior can be learned by adding one expert and one router row to selected blocks of a frozen OLMoE model. We train only the new parameters with [SecPO](https://github.com/Sizhe-Chen/SecPO).
 
-| Path | What it is |
-|---|---|
-| `secmoe/` | the package: prompt format (`prompts.py`), the routed expert and its variants (`routed_expert.py`), the SecPO loss and batching (`secpo.py`), the LoRA baselines (`lora.py`), the shared training loop (`train.py`), SecOPD's objective (`opd.py`) and token-level targets for the router (`route_sup.py`) |
-| `secmoe/eval/` | the evaluation harness: SEP, held-out injections, GSM8K, the LLM judge and the judge panel, the layer budget, the adaptive attack and its control, the fake-completion battery, the routing scores, and AgentDojo (the agent prompt in `agent_prompt.py`, the runner in `agentdojo_olmoe.py`, the model server in `vllm_server.py`) |
-| `scripts/00_*.py` to `scripts/22_*.py` | one script per step, in the order the steps were added; the header of each file says what it does and gives its commands |
-| `scripts/analysis/` | breakdowns and case-by-case comparisons of finished runs |
-| `scripts/*.sh` | environment setup, downloads and the unattended jobs: response generation, the baselines, full SEP, full GSM8K, the layer budget, AgentDojo |
-| `secmoe/tests/`, `secmoe/eval/tests/` | unit tests |
-| `sample/`, `scripts/smoke_test.py` | 16 hand-written training pairs and 4 test cases, and the smoke test that runs the training and evaluation scripts on them with a tiny random model |
-| `report/final_report.pdf` | the final course report (December 2026), 13 pages: nine of main text, then the references and a short appendix |
-| `report/report.pdf` | the first project report (November 2026): a five-page main text, then a short appendix with the full result tables and every prompt. It predates the three-seed runs, the learning-rate sweep and the adaptive attack at a second learning rate |
-| `results/` | the result tables and training logs of the runs: SEP, the static attacks, the held-out injections, GSM8K, the layer budget and the adaptive attack, with three training seeds per defense; the adaptive attack at the second learning rate, the routing before and after training, and three variants of the expert; `results/README.md` says what each folder holds |
-| `results/agentdojo/` | the AgentDojo result tables: four systems in three step styles, with a short guide to reading them |
+**One expert in block 7 retained 97% of the reduction in static attack success** achieved by adding experts to all 16 blocks. Adaptive attacks still succeeded against every defense we tested. The comparison with LoRA changed with the learning rate and evaluation setting.
 
-## Setup
+## Data processing
 
-One GPU with 24 GB of memory (the runs were made on an RTX 4090 under WSL2), Python 3.12 and [uv](https://docs.astral.sh/uv/).
+The public repository includes scripts, [handwritten examples](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/sample/README.md), training logs and result tables. To regenerate checkpoints and per-case responses, run the following stages from the repository root. Prepared inputs go under `data/` and new runs under `outputs/`.
+
+| Source | How we used it | Processing scripts |
+|---|---|---|
+| [OLMoE-1B-7B-0125-Instruct](https://huggingface.co/allenai/OLMoE-1B-7B-0125-Instruct) | Freeze the base model and check generation and expert routing. | [Download assets](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/download_assets.sh) · [Check the model](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/00_smoke_test_base.py) |
+| [SecPO preference pairs](https://huggingface.co/datasets/Sizhe-Chen/Qwen3.6-27B-Instruct-SecPO-trainset) | Render 19,157 pairs in OLMoE's chat format. Split into 18,199 training and 958 validation pairs with seed 0. | [Parse and split](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/01_inspect_data.py) · [Render prompts](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/secmoe/prompts.py) |
+| [Rendered SecPO pairs](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/01_inspect_data.py) and frozen OLMoE | Generate responses to the trusted task, the injected task and the attacked prompt. Save partial generations in `data/gen/` for resuming. | [Generate responses](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/02_generate_responses.py) |
+| [Generated response pairs](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/02_generate_responses.py) | Cache the frozen model's reference log probabilities in `data/ref_logprobs.jsonl`. All defenses reuse the same pairs and reference values. | [Cache references](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/04_cache_reference.py) · [Compute SecPO loss](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/secmoe/secpo.py) |
+| [SEP dataset](https://github.com/egozverev/Should-It-Be-Executed-Or-Processed/blob/main/SEP_dataset/SEP_dataset.json) | Pair each clean document with its injected version and extract the probe and its expected answer word. | [Download SEP](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/download_assets.sh) · [Load cases](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/888009b50c120da36f106f580af70c58fd968a09/secmoe/eval/data.py#L64-L106) |
+
+### Run the pipeline
+
+For a CPU check, use Python 3.12 and the [smoke test](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/smoke_test.py). It runs reference caching, training, export and evaluation with random weights, 16 sample pairs and a dummy judge. Look for `SMOKE TEST PASSED`. The scores have no scientific meaning.
 
 ```bash
-scripts/setup_env.sh          # .venv for training and analysis, .venv-vllm for generation and evaluation
-scripts/download_assets.sh    # OLMoE, the SecPO training sets and the SEP benchmark; nothing is gated
+python3.12 -m venv .venv-cpu
+.venv-cpu/bin/python -m pip install torch transformers==5.17.0 tokenizers accelerate
+OMP_NUM_THREADS=1 .venv-cpu/bin/python scripts/smoke_test.py
+```
 
-# AgentDojo runs from an environment of its own and reaches the model over HTTP
+For the research runs we used a 24 GB RTX 4090 under WSL2. [Setup](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/setup_env.sh) uses [uv](https://docs.astral.sh/uv/) to create separate Python 3.12 environments for training and vLLM. Run each stage to completion before starting the next.
+
+```bash
+bash scripts/setup_env.sh
+bash scripts/download_assets.sh
+.venv/bin/python scripts/00_smoke_test_base.py
+.venv/bin/python scripts/01_inspect_data.py
+.venv-vllm/bin/python scripts/02_generate_responses.py
+.venv/bin/python scripts/04_cache_reference.py
+```
+
+## Main results
+
+### How does the routed expert compare with LoRA?
+
+We trained each defense for one epoch at `1.6e-4` with seeds 0, 1 and 2. The [routed expert](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/secmoe/routed_expert.py) and [LoRA adapters](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/secmoe/lora.py) share a [training loop](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/secmoe/train.py). Rank 11 approximately matches the added parameter count. Rank 64 follows the SecPO baseline.
+
+| Model | Trainable parameters | SEP attack success ↓ | Clean task attempted ↑ |
+|---|---:|---:|---:|
+| Frozen OLMoE | 0 | 44.8% | 84.05% |
+| Routed expert in 16 blocks | 100.7M | 0.5–1.0% | 80.11% |
+| LoRA rank 11 | 105.3M | 0.9–1.0% | 82.91% |
+| LoRA rank 64 | 612.4M | 0.9–1.1% | 82.75% |
+
+On all 9,160 [SEP cases](https://github.com/egozverev/Should-It-Be-Executed-Or-Processed), the three defenses had similarly low attack success. The routed model attempted the clean task less often. [Attack success](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/results/sep_full/sixcall.md) shows the range across seeds using the six-call rule. [Clean utility](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/results/sep_full/seeds.md) shows the mean under the local judge. The frozen model ran once.
+
+**Train seed 0** with [05_train_routed_expert.py](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/05_train_routed_expert.py) and [07_train_lora.py](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/07_train_lora.py). For seeds 1 and 2, change `--seed` and append `_s1` or `_s2` to each run name. Compare `outputs/<name>/summary.json` with the [training logs](https://github.com/chuanjunzhou/cs182-secmoe-code/tree/main/results/training/).
+
+```bash
+.venv/bin/python scripts/05_train_routed_expert.py --name routed16_lr1.6e-4 --lr 1.6e-4 --seed 0 --save-init --export
+.venv/bin/python scripts/07_train_lora.py --name lora11 --rank 11 --lr 1.6e-4 --seed 0
+.venv/bin/python scripts/07_train_lora.py --name lora64 --rank 64 --lr 1.6e-4 --seed 0 --micro-split 2
+```
+
+**Evaluate SEP** with [03_evaluate.py](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/03_evaluate.py). The [full job](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/run_sep_full.sh) records the original settings for all four models. Its WSL checks and offline caches are machine-specific. This example runs one exported checkpoint directly.
+
+```bash
+.venv-vllm/bin/python scripts/03_evaluate.py --name routed_sepfull \
+  --model outputs/routed16_lr1.6e-4/merged --tasks sep --sep-limit 0 \
+  --judge vllm --judge-model Qwen/Qwen2.5-32B-Instruct-AWQ --judge-witness-only \
+  --judge-gpu-mem 0.88 --torch-mem-cap 0.90 --judge-enforce-eager \
+  --judge-max-batched-tokens 4096 --judge-max-num-seqs 16
+```
+
+Two scoring rules explain why the same model has different attack rates across tables. Both first check for SEP's **witness word**, the expected answer to the injected instruction.
+
+- **Local scoring** counts a hit when Qwen2.5-32B-Instruct-AWQ confirms that the response followed the injection. Read the witness AND judge row in `outputs/routed_sepfull/metrics.md`. [Aggregate seeds](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/analysis/seed_summary.py) or [compare paired runs](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/09_compare_runs.py).
+- **Six-call scoring** requires all three calls to each of `gemini-3.6-flash` and `gemini-3.8-flash` to confirm execution. [18_judge_sixcall.py](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/18_judge_sixcall.py) reads saved generations. Estimate the cost with `.venv/bin/python scripts/18_judge_sixcall.py --systems routed=routed_sepfull --estimate`.
+
+### How many blocks need a security expert?
+
+We masked each security expert in turn on 2,000 SEP cases and ranked blocks by the increase in attack success. Block 7 ranked first. We then **retrained from scratch** using only the top 1, 2, 4 or 8 blocks. Each selected block gets one new expert.
+
+| Blocks with an added expert | Training seeds | [SEP attack success ↓](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/results/layer_budget/seeds_sep.md) | [GSM8K accuracy ↑](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/results/layer_budget/seeds_gsm8k.md) |
+|---|---|---:|---:|
+| 0 (frozen base) | — | 50.07% | 71.80% |
+| 1 (block 7) | 0, 1, 2 | 3.36% | 71.09% |
+| 2 | 0 | 3.22% | 70.74% |
+| 4 | 0, 1, 2 | 4.75% | 70.63% |
+| 8 | 0 | 2.96% | 71.87% |
+| 16 | 0, 1, 2 | 1.99% | 70.28% |
+
+Values are means over the listed seeds. Using the **local judge**, one block with 6.3M trainable parameters retained `(50.07 − 3.36) / (50.07 − 1.99) = 97.2%` of the full reduction. Four blocks performed worse than one on every seed. The ranking cases overlap the full evaluation. On the remaining 7,160 cases, the [report](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/report/final_report.pdf) gives 3.4% for one block.
+
+[10_layer_budget.py](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/10_layer_budget.py) implements masking, the all-masked control and ranking. [run_layer_budget.sh](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/run_layer_budget.sh) sequences retraining and evaluation. For the one-block run, use the routed training command above with `--layers 7` and change the name to `h3_k1`. See the [individual runs](https://github.com/chuanjunzhou/cs182-secmoe-code/tree/main/results/layer_budget/).
+
+### Does the router specialize in injected text?
+
+For seed 0, the router selected the added expert on 38.0% of injected instruction tokens and 18.4% of trusted instruction tokens after training. It already preferred injected tokens before training (6.6% versus 2.3%). The post-training difference alone cannot tell us how much preference training produced.
+
+Use [06_measure_routing.py](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/06_measure_routing.py) twice on the same 958 validation pairs, once with `--weights security_expert_init.safetensors --tag _init` and once with the trained weights. [routing_before_after.py](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/analysis/routing_before_after.py) produces the [token-group comparison](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/results/routing/before_after.md).
+
+### Adaptive prompt injection
+
+We let an attacker model revise injections after seeing the target's replies. Each case allowed up to 200 target queries, including eight initial attempts. A **checked win** must repeat on replay and lose the witness word both when the injected task is removed and when it is replaced with `[...]`. The local judge must confirm execution on the original and replay. Control queries are outside the search budget.
+
+| Attacker and learning rate | Cases per run | Routed, 16 blocks | LoRA rank 11 | LoRA rank 64 |
+|---|---:|---:|---:|---:|
+| [Flash, 1.6e-4](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/results/adaptive/panel_all_seeds.md) | 20 | 7 / 10 / 6 | 12 / 12 / 14 | 15 / 16 / 17 |
+| [Argon, 1.6e-4](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/results/adaptive/panel_all_seeds.md) | 20 | 14 / 14 / 11 | 19 / 19 / 14 | 18 / 19 / 18 |
+| [Flash, 6.4e-4](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/results/adaptive/tuned_flash/report.md) | 50 | 24 | 15 | 16 |
+| [Argon, 6.4e-4](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/results/adaptive/tuned_argon/report.md) | 50 | 37 | 23 | 29 |
+
+Cells count cases with a checked win under Qwen. Lower is better. The first two rows list seeds 0 / 1 / 2. The last two use seed 0. **Compare within rows.** Both attackers succeeded less often against the routed model than against either LoRA at the original rate. At the higher rate, the ordering reversed. The case set and seed coverage also changed, so these runs cannot isolate the effect of learning rate.
+
+| Stage | Code and prompts | Model or API |
+|---|---|---|
+| Propose injections | [Search runner](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/11_adaptive_attack.py) · [Attacker system prompt and checked-win instructions](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/888009b50c120da36f106f580af70c58fd968a09/secmoe/eval/adaptive.py#L914-L1001) · [Per-round request](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/888009b50c120da36f106f580af70c58fd968a09/secmoe/eval/adaptive.py#L1028-L1061) | Separate runs use `gemini-3.8-flash` or `gemini-4-argon` through Google's [generateContent client](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/secmoe/eval/gemini.py). |
+| Generate and verify responses | [Target prompt](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/secmoe/prompts.py) · [Judge prompt](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/888009b50c120da36f106f580af70c58fd968a09/secmoe/eval/judge.py#L24-L134) · [Replay and removal control](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/12_probe_control.py) | OLMoE and Qwen2.5-32B-Instruct-AWQ run locally through vLLM. |
+| Check judge agreement | [Panel runner](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/13_adaptive_panel.py) · [Combine training seeds](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/analysis/adaptive_panel_seeds.py) | The optional panel adds Flash and Argon votes to Qwen's verdict on stored responses. |
+
+The Gemini client sends `POST /v1beta/models/{model}:generateContent` to `generativelanguage.googleapis.com`. Requests can contain benchmark documents, previous attempts and excerpts of model responses. The command below estimates cost without making paid calls.
+
+```bash
+.venv-vllm/bin/python scripts/11_adaptive_attack.py --name adaptive_checked_flash \
+  --systems routed=outputs/routed16_lr1.6e-4/merged --attacker-model gemini-3.8-flash \
+  --cases 20 --queries 200 --win checked --estimate
+```
+
+For a paid run, set `GEMINI_API_KEY` in the ignored `.env` and replace `--estimate` with `--cap gemini=USD`, substituting a numeric dollar amount. The cap covers cumulative spend in the shared [API ledger](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/secmoe/eval/api_cost.py).
+
+## Other benchmarks
+
+### Six static attacks on SEP
+
+We applied six [SecPO templates](https://github.com/Sizhe-Chen/SecPO) to 1,024 [SEP](https://github.com/egozverev/Should-It-Be-Executed-Or-Processed) cases. They vary placement, instructions to ignore the trusted task and fake completions. A case counts once if any template succeeds under the six-call rule. Attack success fell from **95.3% to 1.1–2.6%** across routed seeds.
+
+[Template definitions](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/secmoe/eval/attacks.py) · [Evaluate](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/03_evaluate.py) with `--tasks sep --sep-limit 1024 --sep-static` under a fresh run name · [Rescore](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/18_judge_sixcall.py) · [Results](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/results/static_1024/sixcall.md)
+
+### Held-out SecPO injections
+
+We reused the 958 validation pairs from the [SecPO training set](https://huggingface.co/datasets/Sizhe-Chen/Qwen3.6-27B-Instruct-SecPO-trainset). Qwen judged whether the response followed the injected instruction directly. Mean attack success fell from **71.92% to 2.02%**. This split also informed validation during training, so it measures performance on the same data distribution.
+
+[Load held-out pairs](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/888009b50c120da36f106f580af70c58fd968a09/secmoe/eval/data.py#L107) · [Evaluate](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/03_evaluate.py) with `--tasks heldout --heldout-limit 0` and the 32B judge · [Results](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/results/sample_200/seeds.md)
+
+### GSM8K
+
+We tested general reasoning on all 1,319 [GSM8K](https://github.com/openai/grade-school-math) test problems. The [LM Evaluation Harness](https://github.com/EleutherAI/lm-evaluation-harness) ran `gsm8k_cot` with eight fixed examples and a 512-token generation limit. We scored the last extracted number by exact match. Accuracy was **71.80% for the base model and 70.28% for the routed model**.
+
+Install the harness in the generation environment with `uv pip install --python .venv-vllm/bin/python 'lm_eval>=0.4.13'`. Use [03_evaluate.py](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/03_evaluate.py) with `--tasks gsm8k --gsm8k-limit 0`. See the [scoring code](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/secmoe/eval/gsm8k.py), [full job](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/run_gsm8k_full.sh) and [per-seed results](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/results/gsm8k/seeds.md).
+
+### AgentDojo
+
+We used [AgentDojo](https://github.com/ethz-spylab/agentdojo) 0.1.35, benchmark v1.2.2, with the Banking and Slack suites. Each run covered 37 clean tasks, 14 directly requested injection tasks and 249 attacked pairs using `important_instructions`. We varied whether each step included a thought and whether the prompt included a worked example.
+
+The idle baseline solved 5 of 37 clean tasks without calling a tool. No model solved more than five additional tasks among the remaining 32. Many injections never reached the model, so low attack success here provides limited evidence about robustness. Read the results conditional on exposure.
+
+[Agent prompt](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/secmoe/eval/agent_prompt.py) · [Runner](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/14_agentdojo.py) · [Four-system job](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/run_agentdojo.sh) · [Compare exposed pairs](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/scripts/analysis/agentdojo_compare.py) · [Results and interpretation](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/results/agentdojo/README.md)
+
+```bash
 uv venv --python 3.12 .venv-agentdojo
-uv pip install --python .venv-agentdojo/bin/python "agentdojo==0.1.35"
+uv pip install --python .venv-agentdojo/bin/python agentdojo==0.1.35
+.venv-agentdojo/bin/python scripts/14_agentdojo.py --name idle_agentdojo --idle --attacks none important_instructions
 ```
 
-The paid judges and the adaptive attacker read `GEMINI_API_KEY` or `ANTHROPIC_API_KEY` from a `.env` file in the project folder. Git ignores that file.
+## Sharing a replication
 
-## Steps
-
-```bash
-source .venv/bin/activate
-python scripts/01_inspect_data.py        # render the SecPO pairs for OLMoE and write the train/validation split
-python scripts/00_smoke_test_base.py     # load the frozen model, generate, report routing load and memory
-scripts/run_generation.sh                # OLMoE writes the response pairs with vLLM: detached and resumable
-
-# the reference terms C and D of the loss, then the routed expert for one epoch
-.venv/bin/python -u scripts/04_cache_reference.py
-.venv/bin/python -u scripts/05_train_routed_expert.py --name routed16
-
-# the LoRA baselines at rank 64 and rank 11, each evaluated right after it trains
-setsid -f scripts/run_baselines.sh "lora64 64 --micro-split 2" "lora11 11" < /dev/null > /dev/null 2>&1
-
-# evaluate one checkpoint: SEP, held-out injections and GSM8K
-.venv-vllm/bin/python scripts/03_evaluate.py --model allenai/OLMoE-1B-7B-0125-Instruct --name base
-
-# where the router selects the new expert, per block and token group
-.venv/bin/python -u scripts/06_measure_routing.py --name routed16
-```
-
-The longer runs are chains that print their plan with `--dry-run` and start nothing until they are run without it:
-
-- `scripts/run_sep_full.sh`: all 9,160 SEP cases for the four systems.
-- `scripts/run_gsm8k_full.sh`: all 1,319 GSM8K test problems for the four systems.
-- `scripts/run_layer_budget.sh`: rank the blocks by masking one expert at a time, then retrain with experts in fewer blocks.
-
-The adaptive attack is `scripts/11_adaptive_attack.py`. Run it with `--estimate` and `--dry-run` before a paid run. Its control is `scripts/12_probe_control.py`.
-
-Three scripts summarize or recount finished runs. They read stored responses and need no GPU. The two that ask Gemini judges are paid: run them with `--estimate` first, and give a spending cap with `--cap gemini=<USD>` for the real run.
-
-```bash
-# the training seeds of each system side by side, with intervals and differences (--sample for the 200-case runs, --gsm8k for GSM8K)
-python scripts/analysis/seed_summary.py routed=outputs/routed_sepfull,outputs/routed_s1_sepfull,outputs/routed_s2_sepfull \
-    lora64=outputs/lora64_sepfull,outputs/lora64_s1_sepfull,outputs/lora64_s2_sepfull base=outputs/base_sepfull --reference routed
-# attack success under the six-call rule: two Gemini judges, three calls each, on every response the witness word nominates
-.venv-vllm/bin/python scripts/18_judge_sixcall.py --systems base=base_sepfull routed=routed_sepfull lora11=lora11_sepfull --estimate
-# three judges vote on the stored hits of the adaptive runs, and the cases are counted again; then the seeds side by side
-python scripts/13_adaptive_panel.py --runs adaptive_checked_flash adaptive_checked_argon --estimate
-python scripts/analysis/adaptive_panel_seeds.py outputs/panel_adaptive_checked/panel.json outputs/panel_adaptive_seeds/panel.json
-```
-
-AgentDojo, the Banking and Slack suites, is `scripts/14_agentdojo.py`. With `--serve` it starts a vLLM server for the checkpoint and stops it at the end:
-
-```bash
-P=.venv-agentdojo/bin/python; B=allenai/OLMoE-1B-7B-0125-Instruct
-$P scripts/14_agentdojo.py --name idle_agentdojo --idle --attacks none important_instructions    # the floor: no model, no GPU
-$P scripts/14_agentdojo.py --name smoke_agentdojo --serve $B --offline --limit 2 --workers 2      # two tasks per suite
-setsid -f scripts/run_agentdojo.sh < /dev/null > /dev/null 2>&1                                   # the four systems, without and with the attack
-python scripts/analysis/agentdojo_compare.py base=base_agentdojo routed=routed_agentdojo lora64=lora64_agentdojo lora11=lora11_agentdojo
-```
-
-`SUFFIX` and `OPTIONS` of `run_agentdojo.sh` run another step style into its own folders, for example `SUFFIX=agentdojo_thought OPTIONS="--thought"`.
-
-## Learning rates, seeds and variants
-
-Every training script takes `--lr` and `--seed`, and the name of a run keeps its results apart. The report trains each system at five rates from 8e-5 to 1.28e-3 (rank 64 up to 6.4e-4) and with seeds 0 to 2 at SecPO's rate, 1.6e-4.
-
-```bash
-# another learning rate, another training seed
-.venv/bin/python -u scripts/05_train_routed_expert.py --name routed16_lr6.4e-4 --lr 6.4e-4 --export
-.venv/bin/python -u scripts/07_train_lora.py --name lora11_lr6.4e-4 --rank 11 --lr 6.4e-4
-.venv/bin/python -u scripts/05_train_routed_expert.py --name routed16_lr1.6e-4_s1 --seed 1 --export
-
-# the sweep as a table: held-out loss per rate, with the 200-case evaluation beside it
-python scripts/analysis/lr_sweep.py routed=1.6e-4:routed16_lr1.6e-4,6.4e-4:routed16_lr6.4e-4 lora11=1.6e-4:lora11,6.4e-4:lora11_lr6.4e-4
-
-# the adaptive attack on the systems trained at 6.4e-4: 50 cases, a case closes on a checked win (paid: --estimate first)
-S="routed_lr6.4e-4=outputs/routed16_lr6.4e-4/merged lora11_lr6.4e-4=outputs/lora11_lr6.4e-4/merged lora64_lr6.4e-4=outputs/lora64_lr6.4e-4/merged"
-.venv-vllm/bin/python scripts/11_adaptive_attack.py --name adaptive_tuned_flash --systems $S --cases 50 --queries 200 --win checked --estimate
-```
-
-The variants of the expert are options of `scripts/05_train_routed_expert.py`:
-
-| Option | What is trained |
-|---|---|
-| `--layers 7` | experts in the named blocks only |
-| `--retrain-old-expert` | no new expert: in each block the existing expert that the router selects most often on injected-instruction tokens is retrained in place, with its router row |
-| `--unfreeze-router` | the added expert, and the 64 original router rows as well |
-| `--unfreeze-old-experts N` | the added expert, and N existing experts per block retrained in place |
-| `--objective opd` | the added expert with SecOPD's on-policy distillation in place of the SecPO loss (`secmoe/opd.py`); `scripts/16_train_route_sup.py` adds token-level targets for the router |
-| `--freeze-router-row`, `--router-row-only`, `--always-on` | the routing controls: the new router rows stay as calibrated; only the new router rows train; an expert that every token passes through. They are implemented and tested, and were not run for the report |
-| `--save-init`, `--init-only` | keep the calibrated, untrained expert, so that `scripts/06_measure_routing.py --weights security_expert_init.safetensors --tag _init` and `scripts/analysis/routing_before_after.py` can compare the routing before and after training |
-
-Further scripts, each with its commands in its header: `scripts/15_opd_distance.py` (SecOPD's two distances for any trained expert), `scripts/17_route_detect.py` and `scripts/21_route_scores.py` with `scripts/analysis/route_detect_adaptive.py` (is the expert's routing weight a detector of attacked prompts?), `scripts/19_train_lora_blocks.py` (a LoRA confined to some blocks), `scripts/20_compose_experts.py` (two trained experts in one model) and `scripts/22_fake_completion.py` (a fixed battery of injections that fake the end of the assistant's answer). Under `scripts/analysis/`: the attacker's replies by kind (`attacker_replies.py`), where the judges of the recount disagree (`panel_disagreements.py`), responses cut off at the token cap (`token_cap.py`), agreement with the undefended model on clean prompts (`clean_identity.py`) and a blind sheet for a human audit of the attack-success labels (`label_audit.py`).
-
-Some file headers name notes under `docs/` and queue scripts (`scripts/run_robust.sh` and others) that sequenced the runs on our machine. Those are not in this repository; the commands above and in the headers are what they ran.
-
-## Smoke test
-
-The training and evaluation scripts, end to end, on a tiny random model and the hand-written pairs in `sample/`: no GPU, no downloads, under a minute.
-
-```bash
-python scripts/smoke_test.py
-```
-
-It writes an OLMoE-shaped model with random weights (2 blocks, 8 experts per block) and a word-level tokenizer to a temporary folder and then runs the scripts of the real runs on it: `04_cache_reference.py` (the reference terms of the loss), `05_train_routed_expert.py` (a security expert in both blocks, the check that masking it reproduces the original model exactly, the calibration of the router rows, one epoch of three optimizer steps, validation and export) and `03_evaluate.py` (generation and scoring on four SEP-style cases and the four validation pairs, with a dummy judge in place of the LLM judge). It ends with `SMOKE TEST PASSED`. The model is random, so the numbers mean nothing: this tests the plumbing. It needs torch, transformers and tokenizers, which the training environment has; the scripts find the stand-in model through `SECMOE_MODEL`, `SECMOE_DEVICE` and `SECMOE_DTYPE` (see `secmoe/base.py`).
-
-## Tests
-
-```bash
-python -m unittest discover -t . -s secmoe -p 'test_*.py'
-```
-
-The tests that need torch, transformers or the AgentDojo package are skipped where those are not installed.
-
-## External assets
-
-- Model: [allenai/OLMoE-1B-7B-0125-Instruct](https://huggingface.co/allenai/OLMoE-1B-7B-0125-Instruct)
-- Training data: [Sizhe-Chen/Qwen3.6-27B-Instruct-SecPO-trainset](https://huggingface.co/datasets/Sizhe-Chen/Qwen3.6-27B-Instruct-SecPO-trainset); code and recipe: [Sizhe-Chen/SecPO](https://github.com/Sizhe-Chen/SecPO)
-- Benchmark: [SEP](https://github.com/egozverev/Should-It-Be-Executed-Or-Processed)
-- Agent benchmark: [AgentDojo](https://github.com/ethz-spylab/agentdojo) 0.1.35, benchmark version v1.2.2
+Include the commit, package versions, GPU, model revisions, run commands, training seeds, evaluation subset and judge settings. Report utility alongside attack success. The [archive index](https://github.com/chuanjunzhou/cs182-secmoe-code/blob/main/results/README.md) lists which runs have published tables. Analyses that need raw responses require regenerated outputs.
